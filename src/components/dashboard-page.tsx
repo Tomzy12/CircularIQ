@@ -1121,6 +1121,7 @@ export function DashboardPage({
           {activeTab === 'calculator' && (
             <PlasticCalculator
               key={`${activeCompany.id}-${activeCompany.currency}-${activeCompany.eprRatePerKg}-${activeSubsidiaryId}-${activeAccess.assignedSubsidiaryId ?? 'all'}-${activeAccess.canEditData}`}
+              companyId={activeCompany.id}
               currency={activeCompany.currency}
               defaultEprRate={activeCompany.eprRatePerKg}
               subsidiaries={subsidiaries}

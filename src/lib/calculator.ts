@@ -54,6 +54,82 @@ export const POLYMER_FACTORS: Record<PolymerType, EmissionFactor> = {
   },
 };
 
+export type TrackingPeriod = 'day' | 'week' | 'month' | 'quarter' | 'half_year' | 'year';
+
+export interface TrackingPeriodConfig {
+  id: TrackingPeriod;
+  label: string;
+  inputLabel: string;
+  shortUnit: string;
+  periodsPerYear: number;
+  conversionHint: string;
+}
+
+export const TRACKING_PERIODS: TrackingPeriodConfig[] = [
+  {
+    id: 'day',
+    label: 'Per day',
+    inputLabel: 'Units / day',
+    shortUnit: 'day',
+    periodsPerYear: 365,
+    conversionHint: 'Annualized at 365 days/yr; logged as monthly avg (÷ 12).',
+  },
+  {
+    id: 'week',
+    label: 'Per week',
+    inputLabel: 'Units / week',
+    shortUnit: 'wk',
+    periodsPerYear: 52,
+    conversionHint: 'Annualized at 52 wks/yr; logged as monthly avg (÷ 12).',
+  },
+  {
+    id: 'month',
+    label: 'Per month',
+    inputLabel: 'Units / month',
+    shortUnit: 'mo',
+    periodsPerYear: 12,
+    conversionHint: 'Matches monthly tracker directly (12 mo/yr).',
+  },
+  {
+    id: 'quarter',
+    label: 'Per 3 months',
+    inputLabel: 'Units / 3 months',
+    shortUnit: '3 mo',
+    periodsPerYear: 4,
+    conversionHint: 'Annualized at 4 quarters/yr; logged as monthly avg (÷ 3).',
+  },
+  {
+    id: 'half_year',
+    label: 'Per 6 months',
+    inputLabel: 'Units / 6 months',
+    shortUnit: '6 mo',
+    periodsPerYear: 2,
+    conversionHint: 'Annualized at 2 halves/yr; logged as monthly avg (÷ 6).',
+  },
+  {
+    id: 'year',
+    label: 'Per year',
+    inputLabel: 'Units / year',
+    shortUnit: 'yr',
+    periodsPerYear: 1,
+    conversionHint: 'Annual figure; logged as monthly avg (÷ 12).',
+  },
+];
+
+export function getTrackingPeriodConfig(period: TrackingPeriod): TrackingPeriodConfig {
+  return TRACKING_PERIODS.find((p) => p.id === period) ?? TRACKING_PERIODS[2];
+}
+
+export function scaleMonthlyUnitsToPeriod(
+  monthlyUnits: number,
+  period: TrackingPeriod,
+): number {
+  const cfg = getTrackingPeriodConfig(period);
+  const raw = (monthlyUnits * 12) / cfg.periodsPerYear;
+  if (raw <= 0) return 0;
+  return Math.max(1, Math.round(raw));
+}
+
 export interface CalculatorLineItem {
   id: string;
   label: string;
@@ -265,6 +341,7 @@ export interface LineItemResult {
   label: string;
   material: PolymerType;
   category: PackagingCategory;
+  periodKg: number;
   monthlyKg: number;
   annualKg: number;
   recycledKgPerMonth: number;
@@ -275,6 +352,8 @@ export interface LineItemResult {
 
 export interface CalculatorSummary {
   items: LineItemResult[];
+  trackingPeriod: TrackingPeriod;
+  periodKg: number;
   monthlyKg: number;
   annualKg: number;
   annualTonnes: number;
@@ -283,6 +362,7 @@ export interface CalculatorSummary {
   weightedRecycledPct: number;
   annualCo2eTonnes: number;
   annualEprFeeKes: number;
+  equivalent500mlBottlesPerPeriod: number;
   equivalent500mlBottlesPerMonth: number;
   // What-if reduction simulation outputs
   simAnnualKg: number;
@@ -299,12 +379,15 @@ export function calculateFootprint(
   eprRateKesPerKg: number,
   lightweightPct: number,
   extraRecycledPctPts: number,
+  trackingPeriod: TrackingPeriod = 'month',
 ): CalculatorSummary {
   const safeRate = Math.max(0, Number.isFinite(eprRateKesPerKg) ? eprRateKesPerKg : 0);
   const weightMultiplier = 1 - Math.min(60, Math.max(0, lightweightPct)) / 100;
+  const periodCfg = getTrackingPeriodConfig(trackingPeriod);
 
-  let monthlyKg = 0;
-  let monthlyRecycledKg = 0;
+  let periodKg = 0;
+  let annualKg = 0;
+  let annualRecycledKg = 0;
   let annualCo2eKg = 0;
 
   let simAnnualKg = 0;
@@ -316,9 +399,11 @@ export function calculateFootprint(
     const grams = Math.max(0, Number.isFinite(item.gramsPerUnit) ? item.gramsPerUnit : 0);
     const pct = Math.min(100, Math.max(0, Number.isFinite(item.recycledPct) ? item.recycledPct : 0));
 
-    const itemMonthlyKg = (units * grams) / 1000;
-    const itemAnnualKg = itemMonthlyKg * 12;
-    const itemRecycledMonthly = itemMonthlyKg * (pct / 100);
+    const itemPeriodKg = (units * grams) / 1000;
+    const itemAnnualKg = itemPeriodKg * periodCfg.periodsPerYear;
+    const itemMonthlyKg = itemAnnualKg / 12;
+    const itemAnnualRecycledKg = itemAnnualKg * (pct / 100);
+    const itemRecycledMonthly = itemAnnualRecycledKg / 12;
     const itemVirginMonthly = itemMonthlyKg - itemRecycledMonthly;
 
     const factor = POLYMER_FACTORS[item.material];
@@ -327,8 +412,9 @@ export function calculateFootprint(
       factor.recycledKgCo2ePerKg * (pct / 100);
     const itemAnnualCo2eKg = itemAnnualKg * blendedFactor;
 
-    monthlyKg += itemMonthlyKg;
-    monthlyRecycledKg += itemRecycledMonthly;
+    periodKg += itemPeriodKg;
+    annualKg += itemAnnualKg;
+    annualRecycledKg += itemAnnualRecycledKg;
     annualCo2eKg += itemAnnualCo2eKg;
 
     // Simulation: apply lightweighting & PCR boost
@@ -348,6 +434,7 @@ export function calculateFootprint(
       label: item.label,
       material: item.material,
       category: item.category,
+      periodKg: itemPeriodKg,
       monthlyKg: itemMonthlyKg,
       annualKg: itemAnnualKg,
       recycledKgPerMonth: itemRecycledMonthly,
@@ -359,15 +446,16 @@ export function calculateFootprint(
   const enrichedItems: LineItemResult[] = partial
     .map((p) => ({
       ...p,
-      sharePct: monthlyKg > 0 ? Math.round((p.monthlyKg / monthlyKg) * 100) : 0,
+      sharePct: annualKg > 0 ? Math.round((p.annualKg / annualKg) * 100) : 0,
     }))
-    .sort((a, b) => b.monthlyKg - a.monthlyKg);
+    .sort((a, b) => b.annualKg - a.annualKg);
 
-  const annualKg = monthlyKg * 12;
+  const monthlyKg = annualKg / 12;
+  const monthlyRecycledKg = annualRecycledKg / 12;
   const monthlyVirginKg = monthlyKg - monthlyRecycledKg;
-  const weightedRecycledPct = monthlyKg > 0 ? Math.round((monthlyRecycledKg / monthlyKg) * 100) : 0;
+  const weightedRecycledPct = annualKg > 0 ? Math.round((annualRecycledKg / annualKg) * 100) : 0;
 
-  const currentAnnualVirginKg = annualKg - monthlyRecycledKg * 12;
+  const currentAnnualVirginKg = annualKg - annualRecycledKg;
   const simAnnualVirginKg = simAnnualKg - simAnnualRecycledKg;
   const simAnnualKgSaved = Math.max(0, annualKg - simAnnualKg);
   const simVirginKgSaved = Math.max(0, currentAnnualVirginKg - simAnnualVirginKg);
@@ -381,6 +469,8 @@ export function calculateFootprint(
 
   return {
     items: enrichedItems,
+    trackingPeriod,
+    periodKg,
     monthlyKg,
     annualKg,
     annualTonnes: Number((annualKg / 1000).toFixed(2)),
@@ -389,6 +479,7 @@ export function calculateFootprint(
     weightedRecycledPct,
     annualCo2eTonnes: Number((annualCo2eKg / 1000).toFixed(1)),
     annualEprFeeKes: Math.round(annualEprFeeKes),
+    equivalent500mlBottlesPerPeriod: Math.round((periodKg * 1000) / 19),
     equivalent500mlBottlesPerMonth: Math.round((monthlyKg * 1000) / 19),
     simAnnualKg,
     simAnnualKgSaved: Math.round(simAnnualKgSaved),
@@ -406,18 +497,27 @@ export function buildEntriesFromCalculator(
   applySimulation = false,
   lightweightPct = 0,
   extraRecycledPctPts = 0,
+  trackingPeriod: TrackingPeriod = 'month',
 ): Array<Omit<PlasticEntry, 'id'>> {
   const weightMultiplier = applySimulation
     ? 1 - Math.min(60, Math.max(0, lightweightPct)) / 100
     : 1;
+  const periodCfg = getTrackingPeriodConfig(trackingPeriod);
 
   return items
     .map((item) => {
-      const rawKg = (Math.max(0, item.unitsPerMonth) * Math.max(0, item.gramsPerUnit)) / 1000;
-      const weightKg = Math.round(rawKg * weightMultiplier);
+      const units = Math.max(0, item.unitsPerMonth);
+      const grams = Math.max(0, item.gramsPerUnit);
+      const periodKg = (units * grams) / 1000;
+      const monthlyEquivalentKg = (periodKg * periodCfg.periodsPerYear) / 12;
+      const weightKg = Math.round(monthlyEquivalentKg * weightMultiplier);
       const recycledPct = applySimulation
         ? Math.min(100, Math.round(item.recycledPct + Math.max(0, extraRecycledPctPts)))
         : Math.round(item.recycledPct);
+      const periodNote =
+        trackingPeriod === 'month'
+          ? `${units.toLocaleString()} units/mo · ${grams}g/unit`
+          : `${units.toLocaleString()} units/${periodCfg.shortUnit} · ${grams}g/unit · monthly avg`;
 
       return {
         month: targetMonth,
@@ -425,7 +525,7 @@ export function buildEntriesFromCalculator(
         category: item.category,
         weightKg,
         recycledPct,
-        notes: `${item.label} (${item.unitsPerMonth.toLocaleString()} units/mo · ${item.gramsPerUnit}g/unit)${
+        notes: `${item.label} (${periodNote})${
           applySimulation ? ' [simulated scenario]' : ' [from calculator]'
         }`,
       };

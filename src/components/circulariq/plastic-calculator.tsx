@@ -12,10 +12,14 @@ import {
   PACKAGING_PRESETS,
   POLYMER_FACTORS,
   SCENARIO_TEMPLATES,
+  TRACKING_PERIODS,
   buildEntriesFromCalculator,
   calculateFootprint,
+  getTrackingPeriodConfig,
+  scaleMonthlyUnitsToPeriod,
   type CalculatorLineItem,
   type ItemPreset,
+  type TrackingPeriod,
 } from '@/src/lib/calculator';
 import {
   PACKAGING_CATEGORIES,
@@ -27,6 +31,7 @@ import {
 } from '@/src/lib/circulariq';
 
 interface PlasticCalculatorProps {
+  companyId?: string;
   currency?: string;
   defaultEprRate?: number;
   subsidiaries?: Subsidiary[];
@@ -36,14 +41,28 @@ interface PlasticCalculatorProps {
   onSendToTracker: (entries: Array<Omit<PlasticEntry, 'id'>>) => void;
 }
 
-function createInitialItems(): CalculatorLineItem[] {
+function readStoredPeriod(companyId: string): TrackingPeriod {
+  try {
+    const raw = window.localStorage.getItem(`circulariq.calcPeriod.${companyId}`);
+    if (raw && TRACKING_PERIODS.some((p) => p.id === raw)) {
+      return raw as TrackingPeriod;
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return 'month';
+}
+
+function createInitialItems(period: TrackingPeriod): CalculatorLineItem[] {
   return SCENARIO_TEMPLATES[0].items.map((item, idx) => ({
     ...item,
+    unitsPerMonth: scaleMonthlyUnitsToPeriod(item.unitsPerMonth, period),
     id: `calc-init-${idx}`,
   }));
 }
 
 export function PlasticCalculator({
+  companyId = 'default',
   currency = 'KES',
   defaultEprRate = 5,
   subsidiaries = [],
@@ -52,7 +71,12 @@ export function PlasticCalculator({
   canSendToTracker = true,
   onSendToTracker,
 }: PlasticCalculatorProps) {
-  const [items, setItems] = useState<CalculatorLineItem[]>(createInitialItems);
+  const [trackingPeriod, setTrackingPeriod] = useState<TrackingPeriod>(() =>
+    readStoredPeriod(companyId),
+  );
+  const [items, setItems] = useState<CalculatorLineItem[]>(() =>
+    createInitialItems(readStoredPeriod(companyId)),
+  );
   const [eprRateKes, setEprRateKes] = useState(defaultEprRate);
   const [targetMonth, setTargetMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const fallbackSubId =
@@ -63,6 +87,7 @@ export function PlasticCalculator({
         : subsidiaries.find((s) => s.isHeadquarters)?.id ?? subsidiaries[0]?.id ?? '';
   const [selectedSubId, setSelectedSubId] = useState<string>(fallbackSubId);
   const effectiveSubId = assignedSubsidiaryId || selectedSubId || fallbackSubId;
+  const periodCfg = getTrackingPeriodConfig(trackingPeriod);
 
   // What-if reduction simulator controls
   const [lightweightPct, setLightweightPct] = useState(10);
@@ -72,9 +97,26 @@ export function PlasticCalculator({
   const [activeScenarioId, setActiveScenarioId] = useState<string>('beverage');
 
   const summary = useMemo(
-    () => calculateFootprint(items, eprRateKes, lightweightPct, extraRecycledPts),
-    [items, eprRateKes, lightweightPct, extraRecycledPts],
+    () =>
+      calculateFootprint(
+        items,
+        eprRateKes,
+        lightweightPct,
+        extraRecycledPts,
+        trackingPeriod,
+      ),
+    [items, eprRateKes, lightweightPct, extraRecycledPts, trackingPeriod],
   );
+
+  function handlePeriodChange(nextPeriod: TrackingPeriod) {
+    setTrackingPeriod(nextPeriod);
+    setSendFeedback(null);
+    try {
+      window.localStorage.setItem(`circulariq.calcPeriod.${companyId}`, nextPeriod);
+    } catch {
+      // Ignore storage write errors
+    }
+  }
 
   function loadScenario(scenarioId: string) {
     const scenario = SCENARIO_TEMPLATES.find((s) => s.id === scenarioId);
@@ -83,6 +125,7 @@ export function PlasticCalculator({
     setItems(
       scenario.items.map((item, idx) => ({
         ...item,
+        unitsPerMonth: scaleMonthlyUnitsToPeriod(item.unitsPerMonth, trackingPeriod),
         id: `calc-${scenarioId}-${Date.now()}-${idx}`,
       })),
     );
@@ -98,7 +141,7 @@ export function PlasticCalculator({
         label: preset.label,
         material: preset.material,
         category: preset.category,
-        unitsPerMonth: preset.defaultUnits,
+        unitsPerMonth: scaleMonthlyUnitsToPeriod(preset.defaultUnits, trackingPeriod),
         gramsPerUnit: preset.gramsPerUnit,
         recycledPct: preset.defaultRecycledPct,
       },
@@ -115,7 +158,7 @@ export function PlasticCalculator({
         label: 'Custom packaging item',
         material: 'PET',
         category: 'Bottles & Jars',
-        unitsPerMonth: 10000,
+        unitsPerMonth: scaleMonthlyUnitsToPeriod(10000, trackingPeriod),
         gramsPerUnit: 20,
         recycledPct: 0,
       },
@@ -143,6 +186,7 @@ export function PlasticCalculator({
       useSimulation,
       lightweightPct,
       extraRecycledPts,
+      trackingPeriod,
     );
     if (newEntries.length === 0) return;
     const effectiveSub =
@@ -153,14 +197,15 @@ export function PlasticCalculator({
       ? newEntries.map((entry) => ({ ...entry, subsidiaryId: effectiveSub.id }))
       : newEntries;
     onSendToTracker(taggedEntries);
+    const cadenceNote = trackingPeriod === 'month' ? '' : ' as monthly averages';
     setSendFeedback(
       `Added ${taggedEntries.length} ${useSimulation ? 'simulated' : 'baseline'} line item${
         taggedEntries.length === 1 ? '' : 's'
-      } to ${targetMonth}${effectiveSub ? ` (${effectiveSub.name})` : ''} in your footprint tracker.`,
+      }${cadenceNote} to ${targetMonth}${effectiveSub ? ` (${effectiveSub.name})` : ''} in your footprint tracker.`,
     );
   }
 
-  const virginSharePct = summary.monthlyKg > 0 ? 100 - summary.weightedRecycledPct : 0;
+  const virginSharePct = summary.annualKg > 0 ? 100 - summary.weightedRecycledPct : 0;
 
   return (
     <div className="space-y-8">
@@ -174,9 +219,9 @@ export function PlasticCalculator({
             </h2>
           </div>
           <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-            Don&apos;t have total weights yet? Estimate your monthly and annual footprint straight
-            from unit counts and per-item gram weights, then test reduction scenarios before logging
-            them to your tracker.
+            Don&apos;t have total weights yet? Estimate your packaging footprint by day, week,
+            month, quarter, half-year, or year straight from unit counts and per-item gram weights,
+            then test reduction scenarios before logging them to your tracker.
           </p>
         </div>
 
@@ -203,23 +248,41 @@ export function PlasticCalculator({
         {/* Left Column: Packaging Line Items */}
         <div className="space-y-6">
           <section className="rounded-2xl border border-border bg-card p-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <h3 className="font-display text-lg font-bold text-foreground">
                   Packaging line items
                 </h3>
                 <p className="text-xs text-muted-foreground">
-                  Adjust monthly volume, weight per unit (grams), and recycled resin percentage.
+                  Adjust volume ({periodCfg.label.toLowerCase()}), weight per unit (grams), and
+                  recycled resin percentage.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={addBlankItem}
-                className="cursor-pointer inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-primary-foreground whitespace-nowrap transition-colors hover:bg-primary-hover"
-              >
-                <Plus className="size-3.5" aria-hidden="true" />
-                Add custom item
-              </button>
+              <div className="flex flex-wrap items-end gap-2.5">
+                <label className="block text-[11px] font-medium text-muted-foreground">
+                  Tracking period
+                  <select
+                    aria-label="Tracking period"
+                    value={trackingPeriod}
+                    onChange={(e) => handlePeriodChange(e.target.value as TrackingPeriod)}
+                    className="mt-1 block h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground"
+                  >
+                    {TRACKING_PERIODS.map((period) => (
+                      <option key={period.id} value={period.id}>
+                        {period.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={addBlankItem}
+                  className="cursor-pointer inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-primary-foreground whitespace-nowrap shrink-0 transition-colors hover:bg-primary-hover"
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  Add custom item
+                </button>
+              </div>
             </div>
 
             {items.length === 0 ? (
@@ -234,7 +297,8 @@ export function PlasticCalculator({
             ) : (
               <div className="mt-5 divide-y divide-border border-t border-border">
                 {items.map((item) => {
-                  const monthlyKg = (item.unitsPerMonth * item.gramsPerUnit) / 1000;
+                  const periodKg = (item.unitsPerMonth * item.gramsPerUnit) / 1000;
+                  const annualTonnes = (periodKg * periodCfg.periodsPerYear) / 1000;
                   const factor = POLYMER_FACTORS[item.material];
                   return (
                     <div key={item.id} className="py-5">
@@ -258,10 +322,10 @@ export function PlasticCalculator({
                         <div className="flex items-center gap-3 shrink-0">
                           <div className="text-right">
                             <p className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                              {Math.round(monthlyKg).toLocaleString()} kg/mo
+                              {Math.round(periodKg).toLocaleString()} kg/{periodCfg.shortUnit}
                             </p>
                             <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                              {((monthlyKg * 12) / 1000).toFixed(2)} t/yr
+                              {annualTonnes.toFixed(2)} t/yr
                             </p>
                           </div>
                           <button
@@ -313,11 +377,11 @@ export function PlasticCalculator({
                         </label>
 
                         <label className="block text-xs font-medium text-muted-foreground">
-                          Units / month
+                          {periodCfg.inputLabel}
                           <input
                             type="number"
                             min="0"
-                            step="100"
+                            step={trackingPeriod === 'day' ? '10' : '100'}
                             value={item.unitsPerMonth}
                             onChange={(e) =>
                               updateItem(item.id, {
@@ -410,8 +474,9 @@ export function PlasticCalculator({
               </span>
             </p>
             <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
-              {Math.round(summary.monthlyKg).toLocaleString()} kg/mo · ≈{' '}
-              {summary.equivalent500mlBottlesPerMonth.toLocaleString()} standard 500ml bottles/mo
+              {Math.round(summary.periodKg).toLocaleString()} kg/{periodCfg.shortUnit} · ≈{' '}
+              {summary.equivalent500mlBottlesPerPeriod.toLocaleString()} standard 500ml bottles/
+              {periodCfg.shortUnit}
             </p>
 
             {/* Virgin vs Recycled Proportion Bar */}
@@ -571,6 +636,11 @@ export function PlasticCalculator({
                 className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 font-mono text-sm tabular-nums text-foreground"
               />
             </label>
+            {trackingPeriod !== 'month' && (
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {periodCfg.conversionHint}
+              </p>
+            )}
 
             {subsidiaries.length > 0 && (
               <label className="block text-xs font-medium text-muted-foreground">
