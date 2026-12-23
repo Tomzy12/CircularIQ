@@ -123,6 +123,7 @@ service cloud.firestore {
         && (data.recycledPct is int || data.recycledPct is float)
         && data.recycledPct >= 0 && data.recycledPct <= 100
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('subsidiaryId' in data) || (data.subsidiaryId is string && isValidId(data.subsidiaryId)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -163,6 +164,21 @@ service cloud.firestore {
         && (data.communityDrives is int || data.communityDrives is float)
         && data.communityDrives >= 0 && data.communityDrives <= 10000
         && (!('socialNotes' in data) || (data.socialNotes is string && data.socialNotes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubsidiary(data, companyId) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.companyId is string
+        && data.companyId == companyId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.town is string && data.town.size() >= 1 && data.town.size() <= 60
+        && data.isHeadquarters is bool
+        && (data.monthlyTargetKg is int || data.monthlyTargetKg is float)
+        && data.monthlyTargetKg >= 0 && data.monthlyTargetKg <= 100000000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -228,7 +244,7 @@ service cloud.firestore {
           ])
           && incoming().keys().hasOnly([
             'ownerId', 'companyId', 'month', 'material', 'category',
-            'weightKg', 'recycledPct', 'notes', 'createdAt', 'updatedAt'
+            'weightKg', 'recycledPct', 'notes', 'subsidiaryId', 'createdAt', 'updatedAt'
           ])
           && isValidEntry(incoming(), companyId)
           && incoming().createdAt == request.time
@@ -247,7 +263,7 @@ service cloud.firestore {
           && isCompanyOwner(companyId)
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'month', 'material', 'category', 'weightKg', 'recycledPct', 'notes', 'updatedAt'
+              'month', 'material', 'category', 'weightKg', 'recycledPct', 'notes', 'subsidiaryId', 'updatedAt'
             ])
           );
 
@@ -356,6 +372,55 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(companyId)
           && isValidId(docId)
+          && existing().ownerId == request.auth.uid
+          && isCompanyOwner(companyId);
+      }
+
+      // Company Subsidiaries / Town Branches subcollection
+      match /subsidiaries/{subId} {
+        allow get: if isSignedIn()
+          && isValidId(companyId)
+          && isValidId(subId)
+          && existing().ownerId == request.auth.uid
+          && isCompanyOwner(companyId);
+
+        allow list: if isSignedIn()
+          && existing().ownerId == request.auth.uid
+          && isCompanyOwner(companyId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidId(subId)
+          && incoming().keys().hasAll([
+            'ownerId', 'companyId', 'name', 'town', 'isHeadquarters',
+            'monthlyTargetKg', 'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'ownerId', 'companyId', 'name', 'town', 'isHeadquarters',
+            'monthlyTargetKg', 'createdAt', 'updatedAt'
+          ])
+          && isValidSubsidiary(incoming(), companyId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isCompanyOwner(companyId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidId(subId)
+          && isValidSubsidiary(incoming(), companyId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().companyId == existing().companyId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isCompanyOwner(companyId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'town', 'isHeadquarters', 'monthlyTargetKg', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidId(subId)
           && existing().ownerId == request.auth.uid
           && isCompanyOwner(companyId);
       }

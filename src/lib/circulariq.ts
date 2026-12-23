@@ -26,6 +26,60 @@ export type PackagingCategory = (typeof PACKAGING_CATEGORIES)[number];
 
 export type ComplianceStatus = 'met' | 'partly_met' | 'open';
 
+export interface Subsidiary {
+  id: string;
+  name: string;
+  town: string;
+  isHeadquarters: boolean;
+  monthlyTargetKg: number;
+}
+
+export const KENYAN_TOWNS = [
+  'Nairobi',
+  'Mombasa',
+  'Kisumu',
+  'Nakuru',
+  'Eldoret',
+  'Thika',
+  'Machakos',
+  'Naivasha',
+  'Nyeri',
+  'Malindi',
+  'Meru',
+  'Kakamega',
+] as const;
+
+export const DEFAULT_SEED_SUBSIDIARIES: Subsidiary[] = [
+  {
+    id: 'sub-nairobi',
+    name: 'Nairobi HQ',
+    town: 'Nairobi',
+    isHeadquarters: true,
+    monthlyTargetKg: 9000,
+  },
+  {
+    id: 'sub-mombasa',
+    name: 'Mombasa Coast Plant',
+    town: 'Mombasa',
+    isHeadquarters: false,
+    monthlyTargetKg: 5500,
+  },
+  {
+    id: 'sub-kisumu',
+    name: 'Kisumu Lake Depot',
+    town: 'Kisumu',
+    isHeadquarters: false,
+    monthlyTargetKg: 3500,
+  },
+  {
+    id: 'sub-nakuru',
+    name: 'Nakuru Valley Hub',
+    town: 'Nakuru',
+    isHeadquarters: false,
+    monthlyTargetKg: 2500,
+  },
+];
+
 export interface PlasticEntry {
   id: string;
   month: string; // YYYY-MM
@@ -34,6 +88,7 @@ export interface PlasticEntry {
   weightKg: number;
   recycledPct: number; // 0 - 100
   notes?: string;
+  subsidiaryId?: string;
 }
 
 export interface ComplianceItem {
@@ -84,36 +139,51 @@ export function formatMonthFull(yyyyMm: string): string {
   return date.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
 }
 
-export function createSeedEntries(): PlasticEntry[] {
+export function createSeedEntries(subsidiaries?: Subsidiary[]): PlasticEntry[] {
+  const subs = subsidiaries && subsidiaries.length > 0 ? subsidiaries : DEFAULT_SEED_SUBSIDIARIES;
+  const pickSubId = (preferredIndex: number): string => subs[preferredIndex % subs.length].id;
+
   const months = getRecentMonths(12);
-  const template: Array<Omit<PlasticEntry, 'id' | 'month'>> = [
+  const template: Array<Omit<PlasticEntry, 'id' | 'month' | 'subsidiaryId'> & { subIdx: number }> = [
     {
       material: 'PET',
       category: 'Bottles & Jars',
-      weightKg: 9200,
-      recycledPct: 30,
+      weightKg: 5800,
+      recycledPct: 32,
       notes: 'Beverage 500ml & 1L lines',
+      subIdx: 0,
+    },
+    {
+      material: 'PET',
+      category: 'Bottles & Jars',
+      weightKg: 3400,
+      recycledPct: 26,
+      notes: 'Coastal bottling line',
+      subIdx: 1,
     },
     {
       material: 'LDPE',
       category: 'Films & Wraps',
-      weightKg: 4800,
-      recycledPct: 12,
+      weightKg: 3200,
+      recycledPct: 14,
       notes: 'Secondary pallet shrink wrap',
+      subIdx: 2,
     },
     {
       material: 'HDPE',
       category: 'Rigid Containers',
-      weightKg: 3600,
+      weightKg: 2600,
       recycledPct: 35,
       notes: 'Bulk dairy & detergent tubs',
+      subIdx: 3,
     },
     {
       material: 'Multi-layer',
       category: 'Sachets & Pouches',
-      weightKg: 2900,
+      weightKg: 2200,
       recycledPct: 0,
       notes: 'Single-serve retail packs',
+      subIdx: 1,
     },
     {
       material: 'PP',
@@ -121,6 +191,7 @@ export function createSeedEntries(): PlasticEntry[] {
       weightKg: 1900,
       recycledPct: 50,
       notes: 'Returnable distribution crates',
+      subIdx: 0,
     },
   ];
 
@@ -129,11 +200,12 @@ export function createSeedEntries(): PlasticEntry[] {
     // Gradual downward improvement with a seasonal spike near month 9
     const seasonalFactor = idx === 9 ? 1.16 : Math.max(0.76, 1.08 - idx * 0.025);
     const recycledImprovement = Math.min(12, Math.floor(idx / 2) * 2);
-    template.forEach((t, tIdx) => {
+    template.forEach(({ subIdx, ...t }, tIdx) => {
       entries.push({
         ...t,
         id: `seed-${month}-${tIdx}`,
         month,
+        subsidiaryId: pickSubId(subIdx),
         weightKg: Math.round(t.weightKg * seasonalFactor),
         recycledPct:
           t.material === 'Multi-layer'
@@ -411,15 +483,132 @@ export function generateRecommendations(
   return recs;
 }
 
+export interface SubsidiarySummary {
+  subsidiary: Subsidiary;
+  isUnassigned: boolean;
+  totalKg: number;
+  virginKg: number;
+  recycledKg: number;
+  avgRecycledPct: number;
+  sharePct: number;
+  latestMonthKg: number;
+  estimatedEprFee: number;
+  entryCount: number;
+  isOverTarget: boolean;
+}
+
+export function getSubsidiaryById(
+  subsidiaryId: string | undefined,
+  subsidiaries: Subsidiary[],
+): Subsidiary | undefined {
+  if (!subsidiaryId) return undefined;
+  return subsidiaries.find((s) => s.id === subsidiaryId);
+}
+
+export function getSubsidiaryLabel(
+  subsidiaryId: string | undefined,
+  subsidiaries: Subsidiary[],
+): string {
+  const match = getSubsidiaryById(subsidiaryId, subsidiaries);
+  return match ? `${match.name} (${match.town})` : 'Unassigned / HQ';
+}
+
+export function calculateSubsidiaryBreakdown(
+  entries: PlasticEntry[],
+  subsidiaries: Subsidiary[],
+  eprRatePerKg: number,
+): SubsidiarySummary[] {
+  const grandTotalKg = entries.reduce((sum, e) => sum + e.weightKg, 0);
+  const latestMonth =
+    entries.length > 0
+      ? entries.reduce((max, e) => (e.month > max ? e.month : max), entries[0].month)
+      : '';
+
+  const subIds = new Set(subsidiaries.map((s) => s.id));
+
+  const computeRow = (
+    subsidiary: Subsidiary,
+    subEntries: PlasticEntry[],
+    isUnassigned: boolean,
+  ): SubsidiarySummary => {
+    const totalKg = subEntries.reduce((sum, e) => sum + e.weightKg, 0);
+    const recycledKg = subEntries.reduce(
+      (sum, e) => sum + e.weightKg * (e.recycledPct / 100),
+      0,
+    );
+    const virginKg = totalKg - recycledKg;
+    const avgRecycledPct = totalKg > 0 ? Math.round((recycledKg / totalKg) * 100) : 0;
+    const sharePct = grandTotalKg > 0 ? Math.round((totalKg / grandTotalKg) * 100) : 0;
+    const latestMonthKg = latestMonth
+      ? subEntries
+          .filter((e) => e.month === latestMonth)
+          .reduce((sum, e) => sum + e.weightKg, 0)
+      : 0;
+    const estimatedEprFee = Math.round(totalKg * eprRatePerKg);
+    const isOverTarget =
+      subsidiary.monthlyTargetKg > 0 && latestMonthKg > subsidiary.monthlyTargetKg;
+
+    return {
+      subsidiary,
+      isUnassigned,
+      totalKg: Math.round(totalKg),
+      virginKg: Math.round(virginKg),
+      recycledKg: Math.round(recycledKg),
+      avgRecycledPct,
+      sharePct,
+      latestMonthKg: Math.round(latestMonthKg),
+      estimatedEprFee,
+      entryCount: subEntries.length,
+      isOverTarget,
+    };
+  };
+
+  const rows = subsidiaries.map((sub) =>
+    computeRow(
+      sub,
+      entries.filter((e) => e.subsidiaryId === sub.id),
+      false,
+    ),
+  );
+
+  const unassignedEntries = entries.filter(
+    (e) => !e.subsidiaryId || !subIds.has(e.subsidiaryId),
+  );
+  if (unassignedEntries.length > 0) {
+    rows.push(
+      computeRow(
+        {
+          id: '__unassigned__',
+          name: 'Unassigned / Head Office',
+          town: '—',
+          isHeadquarters: false,
+          monthlyTargetKg: 0,
+        },
+        unassignedEntries,
+        true,
+      ),
+    );
+  }
+
+  return rows.sort((a, b) => {
+    if (b.totalKg !== a.totalKg) return b.totalKg - a.totalKg;
+    if (a.subsidiary.isHeadquarters !== b.subsidiary.isHeadquarters) {
+      return a.subsidiary.isHeadquarters ? -1 : 1;
+    }
+    return a.subsidiary.name.localeCompare(b.subsidiary.name);
+  });
+}
+
 export interface CsvParseResult {
   validEntries: Array<Omit<PlasticEntry, 'id'>>;
   errors: string[];
+  warnings: string[];
 }
 
-export const CSV_TEMPLATE = `month,material,category,weightKg,recycledPct,notes
-2026-11,PET,Bottles & Jars,4500,32,500ml beverage bottles
-2026-11,LDPE,Films & Wraps,1800,14,Pallet shrink wrap
-2026-11,Multi-layer,Sachets & Pouches,950,0,Retail condiment pouches`;
+export const CSV_TEMPLATE = `month,subsidiary,material,category,weightKg,recycledPct,notes
+2026-11,Nairobi HQ,PET,Bottles & Jars,4500,32,500ml beverage bottles
+2026-11,Mombasa,LDPE,Films & Wraps,1800,14,Pallet shrink wrap
+2026-11,Kisumu,Multi-layer,Sachets & Pouches,950,0,Retail condiment pouches`;
 
 function parseCsvLine(line: string): string[] {
   const result: string[] = [];
@@ -445,7 +634,27 @@ function parseCsvLine(line: string): string[] {
   return result;
 }
 
-export function parsePlasticCsv(csvText: string): CsvParseResult {
+function resolveSubsidiaryFromCsv(
+  raw: string,
+  subsidiaries: Subsidiary[],
+): Subsidiary | undefined {
+  const needle = raw.trim().toLowerCase();
+  if (!needle) return undefined;
+  return (
+    subsidiaries.find((s) => s.id.toLowerCase() === needle) ??
+    subsidiaries.find((s) => s.name.toLowerCase() === needle) ??
+    subsidiaries.find((s) => s.town.toLowerCase() === needle) ??
+    subsidiaries.find((s) => s.name.toLowerCase().includes(needle))
+  );
+}
+
+export function parsePlasticCsv(
+  csvText: string,
+  options?: { subsidiaries?: Subsidiary[]; defaultSubsidiaryId?: string },
+): CsvParseResult {
+  const subsidiaries = options?.subsidiaries ?? [];
+  const defaultSubsidiaryId = options?.defaultSubsidiaryId;
+
   const lines = csvText
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -455,10 +664,15 @@ export function parsePlasticCsv(csvText: string): CsvParseResult {
     return {
       validEntries: [],
       errors: ['CSV must include a header row and at least one data row.'],
+      warnings: [],
     };
   }
 
   const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
+  const subColIdx = ['subsidiary', 'branch', 'town', 'location', 'site']
+    .map((alias) => headers.indexOf(alias))
+    .find((i) => i !== -1) ?? -1;
+
   const idx = {
     month: headers.indexOf('month'),
     material: headers.indexOf('material'),
@@ -466,17 +680,20 @@ export function parsePlasticCsv(csvText: string): CsvParseResult {
     weightKg: headers.indexOf('weightkg'),
     recycledPct: headers.indexOf('recycledpct'),
     notes: headers.indexOf('notes'),
+    subsidiary: subColIdx,
   };
 
   if (idx.month === -1 || idx.material === -1 || idx.weightKg === -1) {
     return {
       validEntries: [],
       errors: ['Missing required headers. Expected at least: month, material, weightKg.'],
+      warnings: [],
     };
   }
 
   const validEntries: Array<Omit<PlasticEntry, 'id'>> = [];
   const errors: string[] = [];
+  const warnings: string[] = [];
 
   for (let i = 1; i < lines.length; i++) {
     const cols = parseCsvLine(lines[i]);
@@ -509,6 +726,18 @@ export function parsePlasticCsv(csvText: string): CsvParseResult {
 
     const notes = idx.notes !== -1 && cols[idx.notes] ? cols[idx.notes] : undefined;
 
+    let subsidiaryId = defaultSubsidiaryId;
+    if (idx.subsidiary !== -1 && cols[idx.subsidiary]) {
+      const matchedSub = resolveSubsidiaryFromCsv(cols[idx.subsidiary], subsidiaries);
+      if (matchedSub) {
+        subsidiaryId = matchedSub.id;
+      } else if (subsidiaries.length > 0) {
+        warnings.push(
+          `Row ${rowNum}: Branch "${cols[idx.subsidiary]}" not found — assigned to default branch.`,
+        );
+      }
+    }
+
     validEntries.push({
       month,
       material: matchedMaterial,
@@ -516,19 +745,26 @@ export function parsePlasticCsv(csvText: string): CsvParseResult {
       weightKg,
       recycledPct,
       notes,
+      subsidiaryId,
     });
   }
 
-  return { validEntries, errors };
+  return { validEntries, errors, warnings };
 }
 
-export function exportAuditCsv(entries: PlasticEntry[]): string {
-  const header = 'id,month,material,category,weightKg,recycledPct,virginKg,recycledKg,notes';
+export function exportAuditCsv(
+  entries: PlasticEntry[],
+  subsidiaries: Subsidiary[] = [],
+): string {
+  const header = 'id,month,subsidiary,town,material,category,weightKg,recycledPct,virginKg,recycledKg,notes';
   const rows = entries.map((e) => {
+    const sub = getSubsidiaryById(e.subsidiaryId, subsidiaries);
+    const subName = (sub?.name ?? 'Unassigned / HQ').replace(/"/g, '""');
+    const subTown = (sub?.town ?? '').replace(/"/g, '""');
     const recycledKg = Math.round(e.weightKg * (e.recycledPct / 100));
     const virginKg = e.weightKg - recycledKg;
     const safeNotes = (e.notes ?? '').replace(/"/g, '""');
-    return `${e.id},${e.month},${e.material},"${e.category}",${e.weightKg},${e.recycledPct},${virginKg},${recycledKg},"${safeNotes}"`;
+    return `${e.id},${e.month},"${subName}","${subTown}",${e.material},"${e.category}",${e.weightKg},${e.recycledPct},${virginKg},${recycledKg},"${safeNotes}"`;
   });
   return [header, ...rows].join('\n');
 }

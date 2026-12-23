@@ -15,14 +15,20 @@ import {
   CSV_TEMPLATE,
   PACKAGING_CATEGORIES,
   POLYMERS,
+  getSubsidiaryById,
+  getSubsidiaryLabel,
   parsePlasticCsv,
   type PackagingCategory,
   type PlasticEntry,
   type PolymerType,
+  type Subsidiary,
 } from '@/src/lib/circulariq';
 
 interface DataIntakeProps {
   entries: PlasticEntry[];
+  subsidiaries: Subsidiary[];
+  activeSubsidiaryId: string; // 'ALL' or subId
+  onOpenManageBranches: () => void;
   onAddEntry: (entry: Omit<PlasticEntry, 'id'>) => void;
   onUpdateEntry: (id: string, patch: Partial<Omit<PlasticEntry, 'id'>>) => void;
   onAddBulkEntries: (entries: Array<Omit<PlasticEntry, 'id'>>) => void;
@@ -33,15 +39,25 @@ type SortKey = 'month' | 'weightKg' | 'recycledPct';
 
 export function DataIntake({
   entries,
+  subsidiaries,
+  activeSubsidiaryId,
+  onOpenManageBranches,
   onAddEntry,
   onUpdateEntry,
   onAddBulkEntries,
   onDeleteEntry,
 }: DataIntakeProps) {
   const defaultMonth = new Date().toISOString().slice(0, 7);
+  const hqOrFirstId =
+    subsidiaries.find((s) => s.isHeadquarters)?.id ?? subsidiaries[0]?.id ?? '';
+  const initialBranchId =
+    activeSubsidiaryId !== 'ALL' && subsidiaries.some((s) => s.id === activeSubsidiaryId)
+      ? activeSubsidiaryId
+      : hqOrFirstId;
 
   // Manual entry form state
   const [month, setMonth] = useState(defaultMonth);
+  const [selectedSubId, setSelectedSubId] = useState<string>(initialBranchId);
   const [material, setMaterial] = useState<PolymerType>('PET');
   const [category, setCategory] = useState<PackagingCategory>('Bottles & Jars');
   const [weightKg, setWeightKg] = useState('');
@@ -52,14 +68,17 @@ export function DataIntake({
   );
 
   // CSV importer state
+  const [csvDefaultSubId, setCsvDefaultSubId] = useState<string>(initialBranchId);
   const [csvFileName, setCsvFileName] = useState<string | null>(null);
   const [csvPreview, setCsvPreview] = useState<Array<Omit<PlasticEntry, 'id'>>>([]);
   const [csvErrors, setCsvErrors] = useState<string[]>([]);
+  const [csvWarnings, setCsvWarnings] = useState<string[]>([]);
   const [csvStatus, setCsvStatus] = useState<string | null>(null);
 
   // Ledger filtering, sorting & inline editing state
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMaterial, setFilterMaterial] = useState<string>('ALL');
+  const [filterSubsidiary, setFilterSubsidiary] = useState<string>('ALL');
   const [sortKey, setSortKey] = useState<SortKey>('month');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [showAllRows, setShowAllRows] = useState(false);
@@ -68,6 +87,15 @@ export function DataIntake({
   const [editWeight, setEditWeight] = useState('');
   const [editRecycled, setEditRecycled] = useState('');
   const [editNotes, setEditNotes] = useState('');
+
+  const effectiveManualSubId =
+    selectedSubId && subsidiaries.some((s) => s.id === selectedSubId)
+      ? selectedSubId
+      : initialBranchId;
+  const effectiveCsvSubId =
+    csvDefaultSubId && subsidiaries.some((s) => s.id === csvDefaultSubId)
+      ? csvDefaultSubId
+      : initialBranchId;
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -84,6 +112,8 @@ export function DataIntake({
       return;
     }
 
+    const chosenSub = getSubsidiaryById(effectiveManualSubId, subsidiaries);
+
     onAddEntry({
       month,
       material,
@@ -91,13 +121,16 @@ export function DataIntake({
       weightKg: Math.round(numericWeight),
       recycledPct: Math.round(numericRecycled),
       notes: notes.trim() || undefined,
+      subsidiaryId: chosenSub?.id,
     });
 
     setWeightKg('');
     setNotes('');
     setFormMessage({
       type: 'ok',
-      text: `Saved ${Math.round(numericWeight).toLocaleString()} kg of ${material} for ${month}.`,
+      text: `Saved ${Math.round(numericWeight).toLocaleString()} kg of ${material} for ${month}${
+        chosenSub ? ` (${chosenSub.name})` : ''
+      }.`,
     });
   }
 
@@ -116,9 +149,13 @@ export function DataIntake({
     if (!file) return;
     setCsvFileName(file.name);
     const text = await file.text();
-    const result = parsePlasticCsv(text);
+    const result = parsePlasticCsv(text, {
+      subsidiaries,
+      defaultSubsidiaryId: effectiveCsvSubId || undefined,
+    });
     setCsvPreview(result.validEntries);
     setCsvErrors(result.errors);
+    setCsvWarnings(result.warnings);
     setCsvStatus(null);
     e.target.value = '';
   }
@@ -129,6 +166,7 @@ export function DataIntake({
     setCsvStatus(`Imported ${csvPreview.length} rows into your footprint ledger.`);
     setCsvPreview([]);
     setCsvErrors([]);
+    setCsvWarnings([]);
     setCsvFileName(null);
   }
 
@@ -164,11 +202,22 @@ export function DataIntake({
     const q = searchQuery.trim().toLowerCase();
     const list = entries.filter((entry) => {
       if (filterMaterial !== 'ALL' && entry.material !== filterMaterial) return false;
+      if (filterSubsidiary !== 'ALL') {
+        if (filterSubsidiary === '__unassigned__') {
+          if (entry.subsidiaryId && subsidiaries.some((s) => s.id === entry.subsidiaryId)) {
+            return false;
+          }
+        } else if (entry.subsidiaryId !== filterSubsidiary) {
+          return false;
+        }
+      }
       if (!q) return true;
+      const subLabel = getSubsidiaryLabel(entry.subsidiaryId, subsidiaries).toLowerCase();
       return (
         entry.month.toLowerCase().includes(q) ||
         entry.material.toLowerCase().includes(q) ||
         entry.category.toLowerCase().includes(q) ||
+        subLabel.includes(q) ||
         (entry.notes ?? '').toLowerCase().includes(q)
       );
     });
@@ -179,7 +228,7 @@ export function DataIntake({
       else cmp = a[sortKey] - b[sortKey];
       return sortDir === 'desc' ? -cmp : cmp;
     });
-  }, [entries, filterMaterial, searchQuery, sortKey, sortDir]);
+  }, [entries, filterMaterial, filterSubsidiary, subsidiaries, searchQuery, sortKey, sortDir]);
 
   const visibleEntries = showAllRows ? filteredEntries : filteredEntries.slice(0, 20);
 
@@ -223,6 +272,36 @@ export function DataIntake({
                   </option>
                 ))}
               </select>
+            </label>
+
+            <label className="block text-sm sm:col-span-2">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-foreground">Subsidiary / branch</span>
+                <button
+                  type="button"
+                  onClick={onOpenManageBranches}
+                  className="cursor-pointer text-[11px] font-semibold text-primary hover:underline underline-offset-4"
+                >
+                  Manage branches
+                </button>
+              </div>
+              {subsidiaries.length > 0 ? (
+                <select
+                  value={effectiveManualSubId}
+                  onChange={(e) => setSelectedSubId(e.target.value)}
+                  className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground"
+                >
+                  {subsidiaries.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.name} — {sub.town}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="mt-1.5 rounded-lg border border-dashed border-border bg-background px-3 py-2 text-xs text-muted-foreground">
+                  No branches configured yet. Entries will be logged at parent company level.
+                </p>
+              )}
             </label>
 
             <label className="block text-sm sm:col-span-2">
@@ -324,13 +403,30 @@ export function DataIntake({
               </button>
             </div>
 
-            <label className="mt-5 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-background/60 px-6 py-9 text-center transition-colors hover:border-primary/50 hover:bg-secondary/40">
+            {subsidiaries.length > 0 && (
+              <label className="mt-5 block text-xs font-medium text-muted-foreground">
+                Default branch (for rows without a subsidiary / town column)
+                <select
+                  value={effectiveCsvSubId}
+                  onChange={(e) => setCsvDefaultSubId(e.target.value)}
+                  className="mt-1.5 h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground"
+                >
+                  {subsidiaries.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.name} — {sub.town}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <label className="mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-background/60 px-6 py-8 text-center transition-colors hover:border-primary/50 hover:bg-secondary/40">
               <Upload className="size-7 text-primary" aria-hidden="true" />
               <span className="mt-2.5 text-sm font-semibold text-foreground">
                 {csvFileName ? `Selected: ${csvFileName}` : 'Choose a .csv file to validate'}
               </span>
               <span className="mt-1 text-xs text-muted-foreground">
-                Headers: month (YYYY-MM), material, category, weightKg, recycledPct, notes
+                Headers: month, subsidiary (optional), material, category, weightKg, recycledPct, notes
               </span>
               <input
                 type="file"
@@ -354,6 +450,17 @@ export function DataIntake({
               </div>
             )}
 
+            {csvWarnings.length > 0 && (
+              <div className="mt-3 rounded-lg border border-border bg-sand-surface p-3 text-xs text-foreground">
+                <p className="font-semibold">Branch matching notes:</p>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
+                  {csvWarnings.slice(0, 4).map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {csvPreview.length > 0 && (
               <div className="mt-4 rounded-xl border border-border bg-secondary/60 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -370,6 +477,7 @@ export function DataIntake({
                       onClick={() => {
                         setCsvPreview([]);
                         setCsvErrors([]);
+                        setCsvWarnings([]);
                         setCsvFileName(null);
                       }}
                       className="cursor-pointer inline-flex h-9 items-center rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted"
@@ -386,16 +494,19 @@ export function DataIntake({
                   </div>
                 </div>
                 <div className="mt-3 max-h-32 overflow-y-auto border-t border-border/60 pt-2 text-xs text-muted-foreground">
-                  {csvPreview.slice(0, 5).map((r, i) => (
-                    <div key={i} className="flex justify-between py-1 font-mono tabular-nums">
-                      <span>
-                        {r.month} · {r.material} · {r.category}
-                      </span>
-                      <span>
-                        {r.weightKg.toLocaleString()} kg ({r.recycledPct}% PCR)
-                      </span>
-                    </div>
-                  ))}
+                  {csvPreview.slice(0, 5).map((r, i) => {
+                    const matched = getSubsidiaryById(r.subsidiaryId, subsidiaries);
+                    return (
+                      <div key={i} className="flex justify-between gap-3 py-1 font-mono tabular-nums">
+                        <span className="truncate">
+                          {r.month} · {matched ? matched.town : 'HQ'} · {r.material} · {r.category}
+                        </span>
+                        <span className="shrink-0">
+                          {r.weightKg.toLocaleString()} kg ({r.recycledPct}% PCR)
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -444,6 +555,23 @@ export function DataIntake({
               />
             </label>
 
+            {subsidiaries.length > 0 && activeSubsidiaryId === 'ALL' && (
+              <select
+                aria-label="Filter by subsidiary"
+                value={filterSubsidiary}
+                onChange={(e) => setFilterSubsidiary(e.target.value)}
+                className="h-9 rounded-lg border border-border bg-background px-3 text-sm text-foreground"
+              >
+                <option value="ALL">All branches</option>
+                {subsidiaries.map((sub) => (
+                  <option key={sub.id} value={sub.id}>
+                    {sub.name} ({sub.town})
+                  </option>
+                ))}
+                <option value="__unassigned__">Unassigned / HQ</option>
+              </select>
+            )}
+
             <select
               aria-label="Filter by polymer"
               value={filterMaterial}
@@ -468,12 +596,13 @@ export function DataIntake({
             <p className="mt-1 text-sm text-muted-foreground">
               Clear your search filter or log a new plastic packaging entry above.
             </p>
-            {(searchQuery || filterMaterial !== 'ALL') && (
+            {(searchQuery || filterMaterial !== 'ALL' || filterSubsidiary !== 'ALL') && (
               <button
                 type="button"
                 onClick={() => {
                   setSearchQuery('');
                   setFilterMaterial('ALL');
+                  setFilterSubsidiary('ALL');
                 }}
                 className="cursor-pointer mt-4 inline-flex h-9 items-center rounded-lg border border-border bg-card px-4 text-xs font-medium text-foreground hover:bg-muted"
               >
@@ -495,6 +624,7 @@ export function DataIntake({
                       Month {sortKey === 'month' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
                     </button>
                   </th>
+                  <th className="py-3 pr-4">Branch / Town</th>
                   <th className="py-3 pr-4">Polymer</th>
                   <th className="py-3 pr-4">Category</th>
                   <th className="py-3 pr-4 text-right">
@@ -522,10 +652,21 @@ export function DataIntake({
               <tbody className="divide-y divide-border/70">
                 {visibleEntries.map((entry) => {
                   const isEditing = editingId === entry.id;
+                  const sub = getSubsidiaryById(entry.subsidiaryId, subsidiaries);
                   return (
                     <tr key={entry.id} className="hover:bg-muted/40 transition-colors">
                       <td className="py-2.5 pr-4 font-mono text-xs font-medium tabular-nums text-foreground whitespace-nowrap">
                         {entry.month}
+                      </td>
+                      <td className="py-2.5 pr-4 text-xs text-foreground whitespace-nowrap">
+                        {sub ? (
+                          <span>
+                            <span className="font-medium">{sub.town}</span>
+                            <span className="ml-1 text-muted-foreground">({sub.name})</span>
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">Unassigned / HQ</span>
+                        )}
                       </td>
                       <td
                         className={`py-2.5 pr-4 text-xs font-semibold whitespace-nowrap ${

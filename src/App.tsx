@@ -12,16 +12,20 @@ import {
   addEntryToFirestore,
   clampCompanyPayload,
   createCompanyWorkspace,
+  createSubsidiaryInFirestore,
   deleteCompanyWorkspace,
   deleteComplianceFromFirestore,
   deleteEntryFromFirestore,
+  deleteSubsidiaryFromFirestore,
   loadCompanyRecords,
   loadEsgSocialFromFirestore,
+  loadSubsidiariesFromFirestore,
   loadUserCompanies,
   saveEsgSocialToFirestore,
   updateCompanyWorkspace,
   updateComplianceStatusInFirestore,
   updateEntryInFirestore,
+  updateSubsidiaryInFirestore,
   type CompanyProfile,
 } from '@/src/lib/company';
 import {
@@ -30,6 +34,7 @@ import {
   type EsgSocialProfile,
 } from '@/src/lib/esg';
 import {
+  DEFAULT_SEED_SUBSIDIARIES,
   SEED_COMPLIANCE,
   calculateMetrics,
   createSeedEntries,
@@ -37,6 +42,7 @@ import {
   type ComplianceItem,
   type ComplianceStatus,
   type PlasticEntry,
+  type Subsidiary,
 } from '@/src/lib/circulariq';
 import { auth, signInWithGoogle, signOutUser, testFirestoreConnection } from '@/src/lib/firebase';
 
@@ -44,6 +50,28 @@ const LOCAL_COMPANIES_KEY = 'circulariq_local_companies_v1';
 const LOCAL_ACTIVE_ID_KEY = 'circulariq_local_active_id_v1';
 const LOCAL_DATA_PREFIX = 'circulariq_local_data_v1_';
 const LOCAL_ESG_PREFIX = 'circulariq_local_esg_v1_';
+const LOCAL_SUBS_PREFIX = 'circulariq_local_subs_v1_';
+
+function readLocalSubsidiaries(companyId: string): Subsidiary[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SUBS_PREFIX + companyId);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Subsidiary[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // Fallback
+  }
+  return companyId === DEFAULT_DEMO_COMPANY.id ? DEFAULT_SEED_SUBSIDIARIES : [];
+}
+
+function saveLocalSubsidiaries(companyId: string, subsidiaries: Subsidiary[]) {
+  try {
+    window.localStorage.setItem(LOCAL_SUBS_PREFIX + companyId, JSON.stringify(subsidiaries));
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 function readLocalEsg(companyId: string): EsgSocialProfile {
   try {
@@ -162,6 +190,15 @@ function CircularIQApp() {
   );
   const [savingEsg, setSavingEsg] = useState(false);
 
+  // Multi-subsidiary state
+  const [subsidiaries, setSubsidiaries] = useState<Subsidiary[]>(() =>
+    typeof window !== 'undefined'
+      ? readLocalSubsidiaries(DEFAULT_DEMO_COMPANY.id)
+      : DEFAULT_SEED_SUBSIDIARIES,
+  );
+  const [activeSubsidiaryId, setActiveSubsidiaryId] = useState<string>('ALL');
+  const [savingSubsidiary, setSavingSubsidiary] = useState(false);
+
   const activeCompany = useMemo(
     () => companies.find((c) => c.id === activeCompanyId) ?? companies[0] ?? DEFAULT_DEMO_COMPANY,
     [companies, activeCompanyId],
@@ -205,11 +242,16 @@ function CircularIQApp() {
           }
           setCompanies(cloudCompanies);
           setActiveCompanyId(cloudCompanies[0].id);
-          const recs = await loadCompanyRecords(nextUser.uid, cloudCompanies[0].id);
+          setActiveSubsidiaryId('ALL');
+          const [recs, social, subs] = await Promise.all([
+            loadCompanyRecords(nextUser.uid, cloudCompanies[0].id),
+            loadEsgSocialFromFirestore(cloudCompanies[0].id),
+            loadSubsidiariesFromFirestore(nextUser.uid, cloudCompanies[0].id),
+          ]);
           setEntries(recs.entries);
           setCompliance(recs.compliance);
-          const social = await loadEsgSocialFromFirestore(cloudCompanies[0].id);
           setEsgSocial(social ?? DEFAULT_ESG_SOCIAL_DEMO);
+          setSubsidiaries(subs);
         } catch (err) {
           console.error('Failed to load cloud workspaces:', err);
           setAuthError('Could not load your cloud workspaces. Please try again.');
@@ -221,10 +263,12 @@ function CircularIQApp() {
         setCompanies(localCos);
         const firstId = localCos[0].id;
         setActiveCompanyId(firstId);
+        setActiveSubsidiaryId('ALL');
         const recs = readLocalRecords(firstId);
         setEntries(recs.entries);
         setCompliance(recs.compliance);
         setEsgSocial(readLocalEsg(firstId));
+        setSubsidiaries(readLocalSubsidiaries(firstId));
       }
     });
     return unsubscribe;
@@ -246,6 +290,12 @@ function CircularIQApp() {
     if (!authReady || user) return;
     saveLocalRecords(activeCompany.id, entries, compliance);
   }, [authReady, user, activeCompany.id, entries, compliance]);
+
+  // Persist local guest subsidiaries
+  useEffect(() => {
+    if (!authReady || user) return;
+    saveLocalSubsidiaries(activeCompany.id, subsidiaries);
+  }, [authReady, user, activeCompany.id, subsidiaries]);
 
   // Hash navigation sync
   useEffect(() => {
@@ -334,16 +384,19 @@ function CircularIQApp() {
   const handleSelectCompany = useCallback(
     async (companyId: string) => {
       setActiveCompanyId(companyId);
+      setActiveSubsidiaryId('ALL');
       if (user) {
         setLoadingData(true);
         try {
-          const [recs, social] = await Promise.all([
+          const [recs, social, subs] = await Promise.all([
             loadCompanyRecords(user.uid, companyId),
             loadEsgSocialFromFirestore(companyId),
+            loadSubsidiariesFromFirestore(user.uid, companyId),
           ]);
           setEntries(recs.entries);
           setCompliance(recs.compliance);
           setEsgSocial(social ?? EMPTY_ESG_SOCIAL);
+          setSubsidiaries(subs);
         } finally {
           setLoadingData(false);
         }
@@ -352,6 +405,7 @@ function CircularIQApp() {
         setEntries(recs.entries);
         setCompliance(recs.compliance);
         setEsgSocial(readLocalEsg(companyId));
+        setSubsidiaries(readLocalSubsidiaries(companyId));
       }
     },
     [user],
@@ -372,9 +426,14 @@ function CircularIQApp() {
           );
           setCompanies((prev) => [...prev, created]);
           setActiveCompanyId(created.id);
-          const recs = await loadCompanyRecords(user.uid, created.id);
+          setActiveSubsidiaryId('ALL');
+          const [recs, subs] = await Promise.all([
+            loadCompanyRecords(user.uid, created.id),
+            loadSubsidiariesFromFirestore(user.uid, created.id),
+          ]);
           setEntries(recs.entries);
           setCompliance(recs.compliance);
+          setSubsidiaries(subs);
           const initialSocial = options?.seedSampleData
             ? DEFAULT_ESG_SOCIAL_DEMO
             : EMPTY_ESG_SOCIAL;
@@ -386,15 +445,19 @@ function CircularIQApp() {
             ownerId: 'local-demo',
             ...clean,
           };
-          const seededEntries = options?.seedSampleData ? createSeedEntries() : [];
+          const seededSubs = options?.seedSampleData ? DEFAULT_SEED_SUBSIDIARIES : [];
+          const seededEntries = options?.seedSampleData ? createSeedEntries(seededSubs) : [];
           const seededCompliance = options?.seedSampleData ? SEED_COMPLIANCE : [];
           const initialSocial = options?.seedSampleData
             ? DEFAULT_ESG_SOCIAL_DEMO
             : EMPTY_ESG_SOCIAL;
+          saveLocalSubsidiaries(newCo.id, seededSubs);
           saveLocalRecords(newCo.id, seededEntries, seededCompliance);
           saveLocalEsg(newCo.id, initialSocial);
           setCompanies((prev) => [...prev, newCo]);
           setActiveCompanyId(newCo.id);
+          setActiveSubsidiaryId('ALL');
+          setSubsidiaries(seededSubs);
           setEntries(seededEntries);
           setCompliance(seededCompliance);
           setEsgSocial(initialSocial);
@@ -439,14 +502,23 @@ function CircularIQApp() {
       }
       setCompanies(remaining);
       setActiveCompanyId(remaining[0].id);
+      setActiveSubsidiaryId('ALL');
       if (user) {
-        const recs = await loadCompanyRecords(user.uid, remaining[0].id);
+        const [recs, social, subs] = await Promise.all([
+          loadCompanyRecords(user.uid, remaining[0].id),
+          loadEsgSocialFromFirestore(remaining[0].id),
+          loadSubsidiariesFromFirestore(user.uid, remaining[0].id),
+        ]);
         setEntries(recs.entries);
         setCompliance(recs.compliance);
+        setEsgSocial(social ?? EMPTY_ESG_SOCIAL);
+        setSubsidiaries(subs);
       } else {
         const recs = readLocalRecords(remaining[0].id);
         setEntries(recs.entries);
         setCompliance(recs.compliance);
+        setEsgSocial(readLocalEsg(remaining[0].id));
+        setSubsidiaries(readLocalSubsidiaries(remaining[0].id));
       }
     } finally {
       setSavingCompany(false);
@@ -560,16 +632,110 @@ function CircularIQApp() {
     [user, activeCompany.id],
   );
 
+  // Subsidiary CRUD
+  const handleAddSubsidiary = useCallback(
+    async (input: Omit<Subsidiary, 'id'>) => {
+      setSavingSubsidiary(true);
+      try {
+        if (user) {
+          const created = await createSubsidiaryInFirestore(activeCompany.id, input);
+          setSubsidiaries((prev) =>
+            [...prev, created].sort((a, b) => {
+              if (a.isHeadquarters !== b.isHeadquarters) return a.isHeadquarters ? -1 : 1;
+              return a.name.localeCompare(b.name);
+            }),
+          );
+        } else {
+          const created: Subsidiary = {
+            ...input,
+            id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          };
+          setSubsidiaries((prev) =>
+            [...prev, created].sort((a, b) => {
+              if (a.isHeadquarters !== b.isHeadquarters) return a.isHeadquarters ? -1 : 1;
+              return a.name.localeCompare(b.name);
+            }),
+          );
+        }
+      } finally {
+        setSavingSubsidiary(false);
+      }
+    },
+    [user, activeCompany.id],
+  );
+
+  const handleUpdateSubsidiary = useCallback(
+    async (subId: string, patch: Omit<Subsidiary, 'id'>) => {
+      setSavingSubsidiary(true);
+      try {
+        if (user) {
+          const updated = await updateSubsidiaryInFirestore(activeCompany.id, subId, patch);
+          setSubsidiaries((prev) => prev.map((s) => (s.id === subId ? updated : s)));
+        } else {
+          setSubsidiaries((prev) =>
+            prev.map((s) => (s.id === subId ? { id: subId, ...patch } : s)),
+          );
+        }
+      } finally {
+        setSavingSubsidiary(false);
+      }
+    },
+    [user, activeCompany.id],
+  );
+
+  const handleDeleteSubsidiary = useCallback(
+    async (subId: string) => {
+      setSavingSubsidiary(true);
+      try {
+        if (user) {
+          await deleteSubsidiaryFromFirestore(activeCompany.id, subId);
+        }
+        setSubsidiaries((prev) => prev.filter((s) => s.id !== subId));
+        setActiveSubsidiaryId((prev) => (prev === subId ? 'ALL' : prev));
+      } finally {
+        setSavingSubsidiary(false);
+      }
+    },
+    [user, activeCompany.id],
+  );
+
   const resetDemoData = useCallback(() => {
-    setEntries(createSeedEntries());
+    setSubsidiaries(DEFAULT_SEED_SUBSIDIARIES);
+    setActiveSubsidiaryId('ALL');
+    setEntries(createSeedEntries(DEFAULT_SEED_SUBSIDIARIES));
     setCompliance(SEED_COMPLIANCE);
     setEsgSocial(DEFAULT_ESG_SOCIAL_DEMO);
   }, []);
 
-  const metrics = useMemo(() => calculateMetrics(entries, compliance), [entries, compliance]);
+  const validActiveSubsidiaryId =
+    activeSubsidiaryId !== 'ALL' && subsidiaries.some((s) => s.id === activeSubsidiaryId)
+      ? activeSubsidiaryId
+      : 'ALL';
+
+  const scopedEntries = useMemo(
+    () =>
+      validActiveSubsidiaryId === 'ALL'
+        ? entries
+        : entries.filter((e) => e.subsidiaryId === validActiveSubsidiaryId),
+    [entries, validActiveSubsidiaryId],
+  );
+
+  const landingMetrics = useMemo(
+    () => calculateMetrics(entries, compliance),
+    [entries, compliance],
+  );
+  const landingRecommendations = useMemo(
+    () => generateRecommendations(entries, compliance, landingMetrics),
+    [entries, compliance, landingMetrics],
+  );
+
+  const metrics = useMemo(
+    () => calculateMetrics(scopedEntries, compliance),
+    [scopedEntries, compliance],
+  );
   const recommendations = useMemo(
-    () => generateRecommendations(entries, compliance, metrics),
-    [entries, compliance, metrics],
+    () => generateRecommendations(scopedEntries, compliance, metrics),
+    [scopedEntries, compliance, metrics],
   );
 
   return (
@@ -600,8 +766,8 @@ function CircularIQApp() {
       <div className="flex-1">
         {route === 'landing' ? (
           <LandingPage
-            metrics={metrics}
-            recommendationsCount={recommendations.length}
+            metrics={landingMetrics}
+            recommendationsCount={landingRecommendations.length}
             onNavigate={navigate}
             onOpenDashboardTab={openDashboardTab}
           />
@@ -620,7 +786,15 @@ function CircularIQApp() {
             onDeleteCompany={handleDeleteCompany}
             activeTab={dashboardTab}
             onChangeTab={handleChangeTab}
-            entries={entries}
+            allEntries={entries}
+            entries={scopedEntries}
+            subsidiaries={subsidiaries}
+            activeSubsidiaryId={validActiveSubsidiaryId}
+            savingSubsidiary={savingSubsidiary}
+            onSelectSubsidiary={setActiveSubsidiaryId}
+            onAddSubsidiary={handleAddSubsidiary}
+            onUpdateSubsidiary={handleUpdateSubsidiary}
+            onDeleteSubsidiary={handleDeleteSubsidiary}
             compliance={compliance}
             metrics={metrics}
             recommendations={recommendations}

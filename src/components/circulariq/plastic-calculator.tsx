@@ -23,11 +23,14 @@ import {
   type PackagingCategory,
   type PlasticEntry,
   type PolymerType,
+  type Subsidiary,
 } from '@/src/lib/circulariq';
 
 interface PlasticCalculatorProps {
   currency?: string;
   defaultEprRate?: number;
+  subsidiaries?: Subsidiary[];
+  defaultSubsidiaryId?: string;
   onSendToTracker: (entries: Array<Omit<PlasticEntry, 'id'>>) => void;
 }
 
@@ -41,11 +44,18 @@ function createInitialItems(): CalculatorLineItem[] {
 export function PlasticCalculator({
   currency = 'KES',
   defaultEprRate = 5,
+  subsidiaries = [],
+  defaultSubsidiaryId = '',
   onSendToTracker,
 }: PlasticCalculatorProps) {
   const [items, setItems] = useState<CalculatorLineItem[]>(createInitialItems);
   const [eprRateKes, setEprRateKes] = useState(defaultEprRate);
   const [targetMonth, setTargetMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const fallbackSubId =
+    defaultSubsidiaryId && subsidiaries.some((s) => s.id === defaultSubsidiaryId)
+      ? defaultSubsidiaryId
+      : subsidiaries.find((s) => s.isHeadquarters)?.id ?? subsidiaries[0]?.id ?? '';
+  const [selectedSubId, setSelectedSubId] = useState<string>(fallbackSubId);
 
   // What-if reduction simulator controls
   const [lightweightPct, setLightweightPct] = useState(10);
@@ -127,11 +137,18 @@ export function PlasticCalculator({
       extraRecycledPts,
     );
     if (newEntries.length === 0) return;
-    onSendToTracker(newEntries);
+    const effectiveSub =
+      selectedSubId && subsidiaries.some((s) => s.id === selectedSubId)
+        ? subsidiaries.find((s) => s.id === selectedSubId)
+        : undefined;
+    const taggedEntries = effectiveSub
+      ? newEntries.map((entry) => ({ ...entry, subsidiaryId: effectiveSub.id }))
+      : newEntries;
+    onSendToTracker(taggedEntries);
     setSendFeedback(
-      `Added ${newEntries.length} ${useSimulation ? 'simulated' : 'baseline'} line item${
-        newEntries.length === 1 ? '' : 's'
-      } to ${targetMonth} in your footprint tracker.`,
+      `Added ${taggedEntries.length} ${useSimulation ? 'simulated' : 'baseline'} line item${
+        taggedEntries.length === 1 ? '' : 's'
+      } to ${targetMonth}${effectiveSub ? ` (${effectiveSub.name})` : ''} in your footprint tracker.`,
     );
   }
 
@@ -536,7 +553,7 @@ export function PlasticCalculator({
           </section>
 
           {/* Send to Tracker Action */}
-          <section className="rounded-2xl border border-border bg-card p-6">
+          <section className="rounded-2xl border border-border bg-card p-6 space-y-3.5">
             <label className="block text-xs font-medium text-muted-foreground">
               Log calculated items to month
               <input
@@ -546,6 +563,23 @@ export function PlasticCalculator({
                 className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 font-mono text-sm tabular-nums text-foreground"
               />
             </label>
+
+            {subsidiaries.length > 0 && (
+              <label className="block text-xs font-medium text-muted-foreground">
+                Target subsidiary / branch
+                <select
+                  value={selectedSubId || fallbackSubId}
+                  onChange={(e) => setSelectedSubId(e.target.value)}
+                  className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground"
+                >
+                  {subsidiaries.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.name} — {sub.town}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             <div className="mt-4 space-y-2.5">
               <button

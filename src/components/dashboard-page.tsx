@@ -10,6 +10,7 @@ import {
   Leaf,
   Lightbulb,
   LogIn,
+  MapPin,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -23,12 +24,14 @@ import {
   type WidgetId,
 } from '@/src/lib/company';
 import {
+  calculateSubsidiaryBreakdown,
   exportAuditCsv,
   type ComplianceItem,
   type ComplianceStatus,
   type DashboardMetrics,
   type PlasticEntry,
   type Recommendation,
+  type Subsidiary,
 } from '@/src/lib/circulariq';
 import type { EsgSocialProfile } from '@/src/lib/esg';
 import { CompanyCustomizer } from './circulariq/company-customizer';
@@ -37,6 +40,7 @@ import { DataIntake } from './circulariq/data-intake';
 import { EsgSnapshot } from './circulariq/esg-snapshot';
 import { PdfReportModal } from './circulariq/pdf-report-modal';
 import { PlasticCalculator } from './circulariq/plastic-calculator';
+import { SubsidiariesManager } from './circulariq/subsidiaries-manager';
 
 export type DashboardTab = 'overview' | 'calculator' | 'data' | 'compliance' | 'esg';
 
@@ -57,7 +61,15 @@ interface DashboardPageProps {
   onDeleteCompany: () => Promise<void>;
   activeTab: DashboardTab;
   onChangeTab: (tab: DashboardTab) => void;
+  allEntries: PlasticEntry[];
   entries: PlasticEntry[];
+  subsidiaries: Subsidiary[];
+  activeSubsidiaryId: string;
+  savingSubsidiary: boolean;
+  onSelectSubsidiary: (id: string) => void;
+  onAddSubsidiary: (input: Omit<Subsidiary, 'id'>) => Promise<void>;
+  onUpdateSubsidiary: (subId: string, patch: Omit<Subsidiary, 'id'>) => Promise<void>;
+  onDeleteSubsidiary: (subId: string) => Promise<void>;
   compliance: ComplianceItem[];
   metrics: DashboardMetrics;
   recommendations: Recommendation[];
@@ -88,7 +100,15 @@ export function DashboardPage({
   onDeleteCompany,
   activeTab,
   onChangeTab,
+  allEntries,
   entries,
+  subsidiaries,
+  activeSubsidiaryId,
+  savingSubsidiary,
+  onSelectSubsidiary,
+  onAddSubsidiary,
+  onUpdateSubsidiary,
+  onDeleteSubsidiary,
   compliance,
   metrics,
   recommendations,
@@ -108,6 +128,17 @@ export function DashboardPage({
   const [confirmReset, setConfirmReset] = useState(false);
   const [customizerMode, setCustomizerMode] = useState<'edit' | 'create' | null>(null);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [pdfScopeId, setPdfScopeId] = useState<string>('ALL');
+  const [branchesModalOpen, setBranchesModalOpen] = useState(false);
+
+  const activeSubsidiary =
+    activeSubsidiaryId !== 'ALL'
+      ? subsidiaries.find((s) => s.id === activeSubsidiaryId) ?? null
+      : null;
+  const subsidiaryRows =
+    activeSubsidiaryId === 'ALL' && subsidiaries.length > 0
+      ? calculateSubsidiaryBreakdown(allEntries, subsidiaries, activeCompany.eprRatePerKg)
+      : [];
 
   const palette = ACCENT_PALETTES[activeCompany.accentColor] ?? ACCENT_PALETTES.forest;
   const themedStyle = {
@@ -136,26 +167,41 @@ export function DashboardPage({
       ? metrics.monthlySeries[hoveredMonthIdx]
       : metrics.monthlySeries[metrics.monthlySeries.length - 1] ?? null;
 
+  const effectiveMonthlyCeiling =
+    activeSubsidiary && activeSubsidiary.monthlyTargetKg > 0
+      ? activeSubsidiary.monthlyTargetKg
+      : activeCompany.monthlyTargetKg;
+
   const estimatedAnnualEprFee = Math.round(metrics.totalKg * activeCompany.eprRatePerKg);
   const pcrTargetRatio =
     activeCompany.targetRecycledPct > 0
       ? Math.min(100, Math.round((metrics.avgRecycledPct / activeCompany.targetRecycledPct) * 100))
       : 100;
   const monthlyCeilingRatio =
-    activeCompany.monthlyTargetKg > 0
-      ? Math.min(100, Math.round((latestMonthKg / activeCompany.monthlyTargetKg) * 100))
+    effectiveMonthlyCeiling > 0
+      ? Math.min(100, Math.round((latestMonthKg / effectiveMonthlyCeiling) * 100))
       : 0;
   const overMonthlyCeiling =
-    activeCompany.monthlyTargetKg > 0 && latestMonthKg > activeCompany.monthlyTargetKg;
+    effectiveMonthlyCeiling > 0 && latestMonthKg > effectiveMonthlyCeiling;
+
+  function openPdfReport(scopeId: string) {
+    setPdfScopeId(scopeId);
+    setPdfModalOpen(true);
+  }
 
   function handleExportAudit() {
-    const csv = exportAuditCsv(entries);
+    const csv = exportAuditCsv(entries, subsidiaries);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     const safeSlug = activeCompany.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const scopeSlug = activeSubsidiary
+      ? `-${activeSubsidiary.town.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+      : subsidiaries.length > 0
+        ? '-consolidated'
+        : '';
     a.href = url;
-    a.download = `circulariq-${safeSlug}-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `circulariq-${safeSlug}${scopeSlug}-audit-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -187,6 +233,20 @@ export function DashboardPage({
           <p className="text-xs font-medium text-muted-foreground">
             {activeCompany.industry} <span aria-hidden="true">·</span> {activeCompany.country}{' '}
             <span aria-hidden="true">·</span> {activeCompany.currency}
+            {activeSubsidiary ? (
+              <>
+                {' '}
+                <span aria-hidden="true">·</span>{' '}
+                <span className="font-semibold text-primary">
+                  Viewing {activeSubsidiary.name} ({activeSubsidiary.town})
+                </span>
+              </>
+            ) : subsidiaries.length > 0 ? (
+              <>
+                {' '}
+                <span aria-hidden="true">·</span> Consolidated ({subsidiaries.length} branches)
+              </>
+            ) : null}
           </p>
           <h1 className="mt-1 font-display text-3xl font-extrabold tracking-tight text-foreground sm:text-4xl">
             {activeCompany.name}
@@ -218,6 +278,38 @@ export function DashboardPage({
                 </option>
               ))}
               <option value="__create__">+ New company dashboard</option>
+            </select>
+          </div>
+
+          {/* Subsidiary / Branch Scope Switcher */}
+          <div className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-card px-3">
+            <MapPin className="size-4 text-primary shrink-0" aria-hidden="true" />
+            <label className="sr-only" htmlFor="subsidiary-switcher">
+              Filter by subsidiary or consolidated view
+            </label>
+            <select
+              id="subsidiary-switcher"
+              value={activeSubsidiary ? activeSubsidiary.id : 'ALL'}
+              onChange={(e) => {
+                if (e.target.value === '__manage__') {
+                  setBranchesModalOpen(true);
+                } else {
+                  onSelectSubsidiary(e.target.value);
+                }
+              }}
+              className="max-w-[190px] cursor-pointer bg-transparent text-xs font-semibold text-foreground focus:outline-none"
+            >
+              <option value="ALL">
+                {subsidiaries.length > 0
+                  ? `All branches (${subsidiaries.length})`
+                  : 'All branches'}
+              </option>
+              {subsidiaries.map((sub) => (
+                <option key={sub.id} value={sub.id}>
+                  {sub.name} — {sub.town}
+                </option>
+              ))}
+              <option value="__manage__">+ Manage branches</option>
             </select>
           </div>
 
@@ -285,7 +377,7 @@ export function DashboardPage({
 
           <button
             type="button"
-            onClick={() => setPdfModalOpen(true)}
+            onClick={() => openPdfReport(activeSubsidiary ? activeSubsidiary.id : 'ALL')}
             className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground whitespace-nowrap transition-colors hover:bg-primary-hover"
           >
             <FileDown className="size-3.5" aria-hidden="true" />
@@ -522,11 +614,13 @@ export function DashboardPage({
                         <div>
                           <div className="flex items-baseline justify-between text-xs">
                             <span className="font-medium text-foreground">
-                              Latest month ceiling
+                              {activeSubsidiary
+                                ? `${activeSubsidiary.town} monthly ceiling`
+                                : 'Latest month ceiling'}
                             </span>
                             <span className="font-mono tabular-nums text-muted-foreground">
                               {latestMonthKg.toLocaleString()} /{' '}
-                              {activeCompany.monthlyTargetKg.toLocaleString()} kg
+                              {effectiveMonthlyCeiling.toLocaleString()} kg
                             </span>
                           </div>
                           <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-muted">
@@ -545,7 +639,7 @@ export function DashboardPage({
                             }`}
                           >
                             {overMonthlyCeiling
-                              ? `Over monthly ceiling by ${(latestMonthKg - activeCompany.monthlyTargetKg).toLocaleString()} kg.`
+                              ? `Over monthly ceiling by ${(latestMonthKg - effectiveMonthlyCeiling).toLocaleString()} kg.`
                               : 'Within monthly plastic ceiling.'}
                           </p>
                         </div>
@@ -576,6 +670,142 @@ export function DashboardPage({
                     </section>
                   )}
                 </div>
+              )}
+
+              {/* Consolidated Subsidiary Comparison Table */}
+              {activeSubsidiaryId === 'ALL' && subsidiaries.length >= 2 && (
+                <section className="rounded-2xl border border-border bg-card p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <MapPin className="size-4 text-primary" aria-hidden="true" />
+                        <h2 className="font-display text-xl font-bold text-foreground">
+                          Subsidiary consolidation breakdown
+                        </h2>
+                      </div>
+                      <p className="mt-0.5 text-sm text-muted-foreground">
+                        Collective footprint rolled up across {subsidiaries.length} branches. View
+                        or export any town separately.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setBranchesModalOpen(true)}
+                      className="cursor-pointer inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3.5 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted"
+                    >
+                      Manage branches
+                    </button>
+                  </div>
+
+                  <div className="mt-5 overflow-x-auto">
+                    <table className="w-full min-w-[740px] text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-border text-xs font-semibold text-muted-foreground">
+                          <th className="py-2.5 pr-4">Branch / Subsidiary</th>
+                          <th className="py-2.5 pr-4">Town</th>
+                          <th className="py-2.5 pr-4 text-right">12-mo Total (kg)</th>
+                          <th className="py-2.5 pr-4 text-right">Share</th>
+                          <th className="py-2.5 pr-4 text-right">PCR %</th>
+                          <th className="py-2.5 pr-4 text-right">Latest vs Ceiling</th>
+                          <th className="py-2.5 pr-4 text-right">Est. EPR ({activeCompany.currency})</th>
+                          <th className="py-2.5 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/70">
+                        {subsidiaryRows.map((row) => (
+                          <tr key={row.subsidiary.id} className="hover:bg-muted/40 transition-colors">
+                            <td className="py-3 pr-4 font-medium text-foreground whitespace-nowrap">
+                              {row.subsidiary.name}
+                              {row.subsidiary.isHeadquarters && (
+                                <span className="ml-1.5 text-xs font-normal text-primary">
+                                  · HQ
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 pr-4 text-xs text-muted-foreground whitespace-nowrap">
+                              {row.subsidiary.town}
+                            </td>
+                            <td className="py-3 pr-4 text-right font-mono text-xs font-semibold tabular-nums text-foreground">
+                              {row.totalKg.toLocaleString()}
+                            </td>
+                            <td className="py-3 pr-4 text-right font-mono text-xs tabular-nums text-muted-foreground">
+                              {row.sharePct}%
+                            </td>
+                            <td className="py-3 pr-4 text-right font-mono text-xs tabular-nums text-foreground">
+                              {row.avgRecycledPct}%
+                            </td>
+                            <td
+                              className={`py-3 pr-4 text-right font-mono text-xs tabular-nums whitespace-nowrap ${
+                                row.isOverTarget ? 'font-semibold text-clay' : 'text-muted-foreground'
+                              }`}
+                            >
+                              {row.subsidiary.monthlyTargetKg > 0
+                                ? `${row.latestMonthKg.toLocaleString()} / ${row.subsidiary.monthlyTargetKg.toLocaleString()} kg`
+                                : `${row.latestMonthKg.toLocaleString()} kg`}
+                            </td>
+                            <td className="py-3 pr-4 text-right font-mono text-xs tabular-nums text-foreground">
+                              {row.estimatedEprFee.toLocaleString()}
+                            </td>
+                            <td className="py-3 text-right whitespace-nowrap">
+                              {row.isUnassigned ? (
+                                <span className="text-[11px] text-muted-foreground">
+                                  Legacy rows
+                                </span>
+                              ) : (
+                                <div className="inline-flex items-center gap-3 text-xs font-semibold">
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectSubsidiary(row.subsidiary.id)}
+                                    className="cursor-pointer text-primary hover:underline underline-offset-4"
+                                  >
+                                    View
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openPdfReport(row.subsidiary.id)}
+                                    className="cursor-pointer text-foreground hover:text-primary hover:underline underline-offset-4"
+                                  >
+                                    PDF
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="border-t-2 border-border bg-secondary/40 text-xs font-semibold text-foreground">
+                          <td className="py-3 pr-4">Consolidated Group Total</td>
+                          <td className="py-3 pr-4 text-muted-foreground">
+                            {subsidiaries.length} branches
+                          </td>
+                          <td className="py-3 pr-4 text-right font-mono tabular-nums">
+                            {metrics.totalKg.toLocaleString()}
+                          </td>
+                          <td className="py-3 pr-4 text-right font-mono tabular-nums">100%</td>
+                          <td className="py-3 pr-4 text-right font-mono tabular-nums">
+                            {metrics.avgRecycledPct}%
+                          </td>
+                          <td className="py-3 pr-4 text-right font-mono tabular-nums text-muted-foreground">
+                            —
+                          </td>
+                          <td className="py-3 pr-4 text-right font-mono tabular-nums">
+                            {estimatedAnnualEprFee.toLocaleString()}
+                          </td>
+                          <td className="py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => openPdfReport('ALL')}
+                              className="cursor-pointer text-xs font-semibold text-primary hover:underline underline-offset-4"
+                            >
+                              Group PDF
+                            </button>
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                </section>
               )}
 
               {/* 12-Month Stacked Bar Chart */}
@@ -845,9 +1075,11 @@ export function DashboardPage({
 
           {activeTab === 'calculator' && (
             <PlasticCalculator
-              key={`${activeCompany.id}-${activeCompany.currency}-${activeCompany.eprRatePerKg}`}
+              key={`${activeCompany.id}-${activeCompany.currency}-${activeCompany.eprRatePerKg}-${activeSubsidiaryId}`}
               currency={activeCompany.currency}
               defaultEprRate={activeCompany.eprRatePerKg}
+              subsidiaries={subsidiaries}
+              defaultSubsidiaryId={activeSubsidiary ? activeSubsidiary.id : ''}
               onSendToTracker={onAddBulkEntries}
             />
           )}
@@ -855,6 +1087,9 @@ export function DashboardPage({
           {activeTab === 'data' && (
             <DataIntake
               entries={entries}
+              subsidiaries={subsidiaries}
+              activeSubsidiaryId={activeSubsidiary ? activeSubsidiary.id : 'ALL'}
+              onOpenManageBranches={() => setBranchesModalOpen(true)}
               onAddEntry={onAddEntry}
               onUpdateEntry={onUpdateEntry}
               onAddBulkEntries={onAddBulkEntries}
@@ -871,7 +1106,7 @@ export function DashboardPage({
               onUpdateStatus={onUpdateComplianceStatus}
               onAddCompliance={onAddComplianceItem}
               onDeleteCompliance={onDeleteComplianceItem}
-              onOpenPdfModal={() => setPdfModalOpen(true)}
+              onOpenPdfModal={() => openPdfReport(activeSubsidiary ? activeSubsidiary.id : 'ALL')}
             />
           )}
           {activeTab === 'esg' && (
@@ -883,7 +1118,7 @@ export function DashboardPage({
               social={esgSocial}
               savingSocial={savingEsg}
               onSaveSocial={onSaveEsgSocial}
-              onOpenPdfModal={() => setPdfModalOpen(true)}
+              onOpenPdfModal={() => openPdfReport(activeSubsidiary ? activeSubsidiary.id : 'ALL')}
             />
           )}
         </div>
@@ -893,13 +1128,27 @@ export function DashboardPage({
       {pdfModalOpen && (
         <PdfReportModal
           company={activeCompany}
-          entries={entries}
-          metrics={metrics}
+          entries={allEntries}
+          subsidiaries={subsidiaries}
+          initialScopeId={pdfScopeId}
           compliance={compliance}
-          recommendations={recommendations}
           esgSocial={esgSocial}
           defaultPreparedBy={user?.displayName ?? ''}
           onClose={() => setPdfModalOpen(false)}
+        />
+      )}
+
+      {/* Subsidiaries & Town Branches Manager Modal */}
+      {branchesModalOpen && (
+        <SubsidiariesManager
+          companyName={activeCompany.name}
+          subsidiaries={subsidiaries}
+          entries={allEntries}
+          saving={savingSubsidiary}
+          onAdd={onAddSubsidiary}
+          onUpdate={onUpdateSubsidiary}
+          onDelete={onDeleteSubsidiary}
+          onClose={() => setBranchesModalOpen(false)}
         />
       )}
 

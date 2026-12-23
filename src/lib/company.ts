@@ -15,11 +15,13 @@ import {
 } from 'firebase/firestore';
 
 import {
+  DEFAULT_SEED_SUBSIDIARIES,
   SEED_COMPLIANCE,
   createSeedEntries,
   type ComplianceItem,
   type ComplianceStatus,
   type PlasticEntry,
+  type Subsidiary,
 } from './circulariq';
 import { EMPTY_ESG_SOCIAL, type EsgSocialProfile } from './esg';
 import { OperationType, auth, db, handleFirestoreError } from './firebase';
@@ -225,9 +227,26 @@ export async function createCompanyWorkspace(
     });
 
     if (seedSampleData) {
-      // Seed a concise starter set (<= 10 docs) once on explicit user creation
+      // Seed a concise starter set once on explicit user creation
       const batch = writeBatch(db);
-      const seedEntries = createSeedEntries().slice(-6);
+
+      const seededSubs: Subsidiary[] = DEFAULT_SEED_SUBSIDIARIES.map((sub, idx) => {
+        const subId = makeDocId(`sub${idx}`);
+        const ref = doc(db, 'companies', companyId, 'subsidiaries', subId);
+        batch.set(ref, {
+          ownerId: uid,
+          companyId,
+          name: sub.name.slice(0, 80),
+          town: sub.town.slice(0, 60),
+          isHeadquarters: Boolean(sub.isHeadquarters),
+          monthlyTargetKg: Math.min(100000000, Math.max(0, Math.round(sub.monthlyTargetKg))),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return { ...sub, id: subId };
+      });
+
+      const seedEntries = createSeedEntries(seededSubs).slice(-6);
       seedEntries.forEach((entry, idx) => {
         const entryId = makeDocId(`seed${idx}`);
         const ref = doc(db, 'companies', companyId, 'entries', entryId);
@@ -243,6 +262,7 @@ export async function createCompanyWorkspace(
           updatedAt: serverTimestamp(),
         };
         if (entry.notes) payload.notes = entry.notes.slice(0, 300);
+        if (entry.subsidiaryId) payload.subsidiaryId = sanitizeId(entry.subsidiaryId);
         batch.set(ref, payload);
       });
 
@@ -337,6 +357,7 @@ export async function loadCompanyRecords(uid: string, companyId: string): Promis
         weightKg: Number(data.weightKg),
         recycledPct: Number(data.recycledPct),
         notes: typeof data.notes === 'string' ? data.notes : undefined,
+        subsidiaryId: typeof data.subsidiaryId === 'string' ? data.subsidiaryId : undefined,
       };
     });
 
@@ -371,6 +392,7 @@ export async function addEntryToFirestore(
   const weightKg = Math.min(100000000, Math.max(1, Math.round(entry.weightKg)));
   const recycledPct = Math.min(100, Math.max(0, Math.round(entry.recycledPct)));
   const notes = entry.notes?.trim().slice(0, 300);
+  const subId = entry.subsidiaryId ? sanitizeId(entry.subsidiaryId) : '';
 
   const payload: Record<string, unknown> = {
     ownerId: uid,
@@ -384,6 +406,7 @@ export async function addEntryToFirestore(
     updatedAt: serverTimestamp(),
   };
   if (notes) payload.notes = notes;
+  if (subId) payload.subsidiaryId = subId;
 
   try {
     await setDoc(doc(db, 'companies', companyId, 'entries', entryId), payload);
@@ -395,6 +418,7 @@ export async function addEntryToFirestore(
       weightKg,
       recycledPct,
       notes: notes || undefined,
+      subsidiaryId: subId || undefined,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -419,6 +443,7 @@ export async function addBulkEntriesToFirestore(
       const weightKg = Math.min(100000000, Math.max(1, Math.round(entry.weightKg)));
       const recycledPct = Math.min(100, Math.max(0, Math.round(entry.recycledPct)));
       const notes = entry.notes?.trim().slice(0, 300);
+      const subId = entry.subsidiaryId ? sanitizeId(entry.subsidiaryId) : '';
 
       const payload: Record<string, unknown> = {
         ownerId: uid,
@@ -432,6 +457,7 @@ export async function addBulkEntriesToFirestore(
         updatedAt: serverTimestamp(),
       };
       if (notes) payload.notes = notes;
+      if (subId) payload.subsidiaryId = subId;
       batch.set(doc(db, 'companies', companyId, 'entries', entryId), payload);
       created.push({
         id: entryId,
@@ -441,6 +467,7 @@ export async function addBulkEntriesToFirestore(
         weightKg,
         recycledPct,
         notes: notes || undefined,
+        subsidiaryId: subId || undefined,
       });
     });
     try {
@@ -470,6 +497,10 @@ export async function updateEntryInFirestore(
   if ('notes' in patch) {
     const clean = patch.notes?.trim().slice(0, 300);
     payload.notes = clean ? clean : deleteField();
+  }
+  if ('subsidiaryId' in patch) {
+    const cleanSub = patch.subsidiaryId ? sanitizeId(patch.subsidiaryId) : '';
+    payload.subsidiaryId = cleanSub ? cleanSub : deleteField();
   }
   try {
     await updateDoc(doc(db, 'companies', companyId, 'entries', entryId), payload);
@@ -632,6 +663,100 @@ export async function saveEsgSocialToFirestore(
     return clean;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadSubsidiariesFromFirestore(
+  uid: string,
+  companyId: string,
+): Promise<Subsidiary[]> {
+  const path = `companies/${companyId}/subsidiaries`;
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: String(data.name ?? 'Branch'),
+          town: String(data.town ?? 'Kenya'),
+          isHeadquarters: Boolean(data.isHeadquarters),
+          monthlyTargetKg: Number(data.monthlyTargetKg ?? 0),
+        };
+      })
+      .sort((a, b) => {
+        if (a.isHeadquarters !== b.isHeadquarters) return a.isHeadquarters ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createSubsidiaryInFirestore(
+  companyId: string,
+  input: Omit<Subsidiary, 'id'>,
+): Promise<Subsidiary> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Not signed in');
+  const subId = makeDocId('sub');
+  const path = `companies/${companyId}/subsidiaries/${subId}`;
+
+  const clean: Omit<Subsidiary, 'id'> = {
+    name: input.name.trim().slice(0, 80) || 'Branch',
+    town: input.town.trim().slice(0, 60) || 'Nairobi',
+    isHeadquarters: Boolean(input.isHeadquarters),
+    monthlyTargetKg: Math.min(100000000, Math.max(0, Math.round(Number(input.monthlyTargetKg) || 0))),
+  };
+
+  try {
+    await setDoc(doc(db, 'companies', companyId, 'subsidiaries', subId), {
+      ownerId: uid,
+      companyId,
+      ...clean,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { id: subId, ...clean };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSubsidiaryInFirestore(
+  companyId: string,
+  subId: string,
+  patch: Omit<Subsidiary, 'id'>,
+): Promise<Subsidiary> {
+  const path = `companies/${companyId}/subsidiaries/${subId}`;
+  const clean: Omit<Subsidiary, 'id'> = {
+    name: patch.name.trim().slice(0, 80) || 'Branch',
+    town: patch.town.trim().slice(0, 60) || 'Nairobi',
+    isHeadquarters: Boolean(patch.isHeadquarters),
+    monthlyTargetKg: Math.min(100000000, Math.max(0, Math.round(Number(patch.monthlyTargetKg) || 0))),
+  };
+
+  try {
+    await updateDoc(doc(db, 'companies', companyId, 'subsidiaries', subId), {
+      ...clean,
+      updatedAt: serverTimestamp(),
+    });
+    return { id: subId, ...clean };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSubsidiaryFromFirestore(
+  companyId: string,
+  subId: string,
+): Promise<void> {
+  const path = `companies/${companyId}/subsidiaries/${subId}`;
+  try {
+    await deleteDoc(doc(db, 'companies', companyId, 'subsidiaries', subId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

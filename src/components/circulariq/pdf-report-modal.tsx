@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Check, FileDown, FileText, X } from 'lucide-react';
 
 import type { CompanyProfile } from '@/src/lib/company';
@@ -8,19 +8,20 @@ import {
   generateCircularIqPdfReport,
   type PdfReportOptions,
 } from '@/src/lib/pdf-report';
-import type {
-  ComplianceItem,
-  DashboardMetrics,
-  PlasticEntry,
-  Recommendation,
+import {
+  calculateMetrics,
+  generateRecommendations,
+  type ComplianceItem,
+  type PlasticEntry,
+  type Subsidiary,
 } from '@/src/lib/circulariq';
 
 interface PdfReportModalProps {
   company: CompanyProfile;
   entries: PlasticEntry[];
-  metrics: DashboardMetrics;
+  subsidiaries: Subsidiary[];
+  initialScopeId?: string; // 'ALL' or subId
   compliance: ComplianceItem[];
-  recommendations: Recommendation[];
   esgSocial: EsgSocialProfile;
   defaultPreparedBy?: string;
   onClose: () => void;
@@ -29,22 +30,51 @@ interface PdfReportModalProps {
 export function PdfReportModal({
   company,
   entries,
-  metrics,
+  subsidiaries,
+  initialScopeId = 'ALL',
   compliance,
-  recommendations,
   esgSocial,
   defaultPreparedBy = '',
   onClose,
 }: PdfReportModalProps) {
+  const validInitialScope =
+    initialScopeId !== 'ALL' && subsidiaries.some((s) => s.id === initialScopeId)
+      ? initialScopeId
+      : 'ALL';
+  const [scopeId, setScopeId] = useState<string>(validInitialScope);
   const [selectedPreset, setSelectedPreset] = useState<string>(REPORT_PRESETS[0].id);
   const [options, setOptions] = useState<PdfReportOptions>({
     ...REPORT_PRESETS[0].options,
+    includeSubsidiaryBreakdown: true,
     preparedBy: defaultPreparedBy,
     executiveNote: '',
   });
   const [generating, setGenerating] = useState(false);
   const [downloadedFile, setDownloadedFile] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const scopeSubsidiary = useMemo(
+    () => (scopeId !== 'ALL' ? subsidiaries.find((s) => s.id === scopeId) : undefined),
+    [scopeId, subsidiaries],
+  );
+
+  const scopedEntries = useMemo(
+    () =>
+      scopeSubsidiary
+        ? entries.filter((e) => e.subsidiaryId === scopeSubsidiary.id)
+        : entries,
+    [entries, scopeSubsidiary],
+  );
+
+  const scopedMetrics = useMemo(
+    () => calculateMetrics(scopedEntries, compliance),
+    [scopedEntries, compliance],
+  );
+
+  const scopedRecommendations = useMemo(
+    () => generateRecommendations(scopedEntries, compliance, scopedMetrics),
+    [scopedEntries, compliance, scopedMetrics],
+  );
 
   function selectPreset(presetId: string) {
     const preset = REPORT_PRESETS.find((p) => p.id === presetId);
@@ -60,6 +90,7 @@ export function PdfReportModal({
   function toggleSection(
     key:
       | 'includeExecutiveSummary'
+      | 'includeSubsidiaryBreakdown'
       | 'includeEsgSnapshot'
       | 'includeComplianceScorecard'
       | 'includeMonthlyTrend'
@@ -68,7 +99,7 @@ export function PdfReportModal({
       | 'includeRecommendations',
   ) {
     setSelectedPreset('custom');
-    setOptions((prev) => ({ ...prev, [key]: !prev[key] }));
+    setOptions((prev) => ({ ...prev, [key]: !(prev[key] ?? false) }));
     setDownloadedFile(null);
   }
 
@@ -76,6 +107,7 @@ export function PdfReportModal({
     e.preventDefault();
     const anyIncluded =
       options.includeExecutiveSummary ||
+      options.includeSubsidiaryBreakdown ||
       options.includeEsgSnapshot ||
       options.includeComplianceScorecard ||
       options.includeMonthlyTrend ||
@@ -93,10 +125,12 @@ export function PdfReportModal({
     try {
       const filename = await generateCircularIqPdfReport({
         company,
-        entries,
-        metrics,
+        entries: scopedEntries,
+        subsidiaries,
+        scopeSubsidiary,
+        metrics: scopedMetrics,
         compliance,
-        recommendations,
+        recommendations: scopedRecommendations,
         esgSocial,
         options,
       });
@@ -111,6 +145,7 @@ export function PdfReportModal({
   const sections: Array<{
     key:
       | 'includeExecutiveSummary'
+      | 'includeSubsidiaryBreakdown'
       | 'includeEsgSnapshot'
       | 'includeComplianceScorecard'
       | 'includeBreakdowns'
@@ -125,6 +160,15 @@ export function PdfReportModal({
       label: 'Executive Summary KPIs',
       detail: 'Footprint tonnage, PCR %, readiness score, and EPR liability.',
     },
+    ...(scopeId === 'ALL' && subsidiaries.length > 0
+      ? [
+          {
+            key: 'includeSubsidiaryBreakdown' as const,
+            label: 'Subsidiary Comparison Table',
+            detail: `Side-by-side totals and EPR fees across ${subsidiaries.length} branches.`,
+          },
+        ]
+      : []),
     {
       key: 'includeEsgSnapshot',
       label: 'Packaging ESG Snapshot (E/S/G)',
@@ -174,7 +218,11 @@ export function PdfReportModal({
                 Download PDF report
               </h2>
               <p className="text-xs text-muted-foreground">
-                Branded report for {company.name} ({company.country})
+                {scopeSubsidiary
+                  ? `${scopeSubsidiary.name} (${scopeSubsidiary.town}) · ${scopedEntries.length} records`
+                  : subsidiaries.length > 0
+                    ? `Consolidated Group (${subsidiaries.length} branches) · ${scopedEntries.length} records`
+                    : `Branded report for ${company.name} (${company.country})`}
               </p>
             </div>
           </div>
@@ -190,6 +238,36 @@ export function PdfReportModal({
 
         {/* Form Body */}
         <form id="pdf-report-form" onSubmit={handleDownload} className="overflow-y-auto px-6 py-5 space-y-5">
+          {/* Entity / Subsidiary Scope Picker */}
+          {subsidiaries.length > 0 && (
+            <label className="block text-xs font-semibold text-foreground">
+              Report entity scope
+              <select
+                value={scopeId}
+                onChange={(e) => {
+                  setScopeId(e.target.value);
+                  setDownloadedFile(null);
+                }}
+                className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground"
+              >
+                <option value="ALL">
+                  Consolidated Group — All {subsidiaries.length} branches ({entries.length} records)
+                </option>
+                {subsidiaries.map((sub) => {
+                  const count = entries.filter((e) => e.subsidiaryId === sub.id).length;
+                  return (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.name} — {sub.town} ({count} record{count === 1 ? '' : 's'})
+                    </option>
+                  );
+                })}
+              </select>
+              <span className="mt-1 block text-[11px] font-normal text-muted-foreground">
+                Showing {scopedMetrics.totalTonnes} t logged ({scopedMetrics.avgRecycledPct}% PCR) for this selection.
+              </span>
+            </label>
+          )}
+
           {/* Report Presets */}
           <div>
             <p className="text-xs font-semibold text-foreground">Report focus</p>
@@ -257,7 +335,7 @@ export function PdfReportModal({
             <p className="text-xs font-semibold text-foreground">Sections included in PDF</p>
             <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
               {sections.map((sec) => {
-                const checked = options[sec.key];
+                const checked = Boolean(options[sec.key]);
                 return (
                   <label
                     key={sec.key}

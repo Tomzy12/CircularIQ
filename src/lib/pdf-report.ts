@@ -4,13 +4,21 @@ import autoTable from 'jspdf-autotable';
 import { ACCENT_PALETTES, type CompanyProfile } from './company';
 import { assessCompliance, type ComplianceAssessment } from './compliance-check';
 import { calculateEsgSummary, EMPTY_ESG_SOCIAL, type EsgSocialProfile } from './esg';
-import type { ComplianceItem, DashboardMetrics, PlasticEntry, Recommendation } from './circulariq';
+import {
+  calculateSubsidiaryBreakdown,
+  type ComplianceItem,
+  type DashboardMetrics,
+  type PlasticEntry,
+  type Recommendation,
+  type Subsidiary,
+} from './circulariq';
 
 export interface PdfReportOptions {
   title: string;
   preparedBy?: string;
   executiveNote?: string;
   includeExecutiveSummary: boolean;
+  includeSubsidiaryBreakdown?: boolean;
   includeEsgSnapshot: boolean;
   includeComplianceScorecard: boolean;
   includeMonthlyTrend: boolean;
@@ -131,6 +139,8 @@ function getLastAutoTableY(doc: jsPDF, fallback: number): number {
 export async function generateCircularIqPdfReport(params: {
   company: CompanyProfile;
   entries?: PlasticEntry[];
+  subsidiaries?: Subsidiary[];
+  scopeSubsidiary?: Subsidiary;
   metrics: DashboardMetrics;
   compliance: ComplianceItem[];
   recommendations: Recommendation[];
@@ -140,12 +150,15 @@ export async function generateCircularIqPdfReport(params: {
   const {
     company,
     entries = [],
+    subsidiaries = [],
+    scopeSubsidiary,
     metrics,
     compliance,
     recommendations,
     esgSocial = EMPTY_ESG_SOCIAL,
     options,
   } = params;
+  const isConsolidated = !scopeSubsidiary && subsidiaries.length > 0;
   const assessment: ComplianceAssessment = assessCompliance(compliance, metrics, company);
   const esg = calculateEsgSummary({ company, entries, metrics, compliance, social: esgSocial });
   const palette = ACCENT_PALETTES[company.accentColor] ?? ACCENT_PALETTES.forest;
@@ -202,10 +215,15 @@ export async function generateCircularIqPdfReport(params: {
   doc.text(options.title, margin, y + 5);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
+  doc.setFontSize(9.5);
   doc.setTextColor(...mutedRgb);
+  const scopeLabel = scopeSubsidiary
+    ? `${company.name} — ${scopeSubsidiary.name} (${scopeSubsidiary.town})`
+    : isConsolidated
+      ? `${company.name} (Consolidated: ${subsidiaries.length} branches)`
+      : company.name;
   doc.text(
-    `${company.name}  |  ${company.industry}  |  ${company.country}  |  Currency: ${company.currency}`,
+    `${scopeLabel}  |  ${company.industry}  |  ${company.country}  |  Currency: ${company.currency}`,
     margin,
     y + 12,
   );
@@ -310,6 +328,66 @@ export async function generateCircularIqPdfReport(params: {
     });
 
     y += cardH + 9;
+  }
+
+  // 1a. Subsidiary / Branch Consolidation Table (only for Consolidated Group reports)
+  if (isConsolidated && options.includeSubsidiaryBreakdown !== false) {
+    const subRows = calculateSubsidiaryBreakdown(entries, subsidiaries, company.eprRatePerKg);
+    drawSectionHeading(
+      'Subsidiary & Branch Consolidation',
+      `Collective footprint rolled up across ${subsidiaries.length} registered branch${
+        subsidiaries.length === 1 ? '' : 'es'
+      }.`,
+    );
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      head: [['Branch / Subsidiary', 'Town', 'Total (kg)', 'Share', 'PCR %', 'Latest vs Ceiling', `EPR (${company.currency})`]],
+      body: subRows.map((row) => {
+        const ceilingText =
+          row.subsidiary.monthlyTargetKg > 0
+            ? `${row.latestMonthKg.toLocaleString()} / ${row.subsidiary.monthlyTargetKg.toLocaleString()} kg${row.isOverTarget ? ' (Over)' : ''}`
+            : `${row.latestMonthKg.toLocaleString()} kg`;
+        return [
+          row.subsidiary.isHeadquarters ? `${row.subsidiary.name} (HQ)` : row.subsidiary.name,
+          row.subsidiary.town,
+          row.totalKg.toLocaleString(),
+          `${row.sharePct}%`,
+          `${row.avgRecycledPct}%`,
+          ceilingText,
+          row.estimatedEprFee.toLocaleString(),
+        ];
+      }),
+      foot: [[
+        'Consolidated Group Total',
+        `${subsidiaries.length} towns`,
+        metrics.totalKg.toLocaleString(),
+        '100%',
+        `${metrics.avgRecycledPct}%`,
+        '—',
+        Math.round(metrics.totalKg * company.eprRatePerKg).toLocaleString(),
+      ]],
+      theme: 'grid',
+      headStyles: { fillColor: primaryRgb, textColor: [255, 255, 255], fontSize: 8 },
+      bodyStyles: { fontSize: 7.8, textColor: inkRgb },
+      footStyles: { fillColor: softRgb, textColor: inkRgb, fontStyle: 'bold', fontSize: 7.8 },
+      alternateRowStyles: { fillColor: [248, 249, 247] },
+      columnStyles: {
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+        5: { halign: 'right' },
+        6: { halign: 'right' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.column.index === 5 && String(data.cell.raw).includes('(Over)')) {
+          data.cell.styles.textColor = clayRgb;
+          data.cell.styles.fontStyle = 'bold';
+        }
+      },
+    });
+    y = getLastAutoTableY(doc, y + 30) + 9;
   }
 
   // 1b. Packaging ESG Snapshot (E / S / G)
@@ -595,7 +673,7 @@ export async function generateCircularIqPdfReport(params: {
     doc.setFontSize(7.5);
     doc.setTextColor(...mutedRgb);
     doc.text(
-      `CircularIQ  ·  ${company.name}  ·  Screening report prepared for internal and EPR review`,
+      `CircularIQ  ·  ${scopeLabel}  ·  Screening report prepared for internal and EPR review`,
       margin,
       pageHeight - 7.5,
     );
@@ -604,8 +682,14 @@ export async function generateCircularIqPdfReport(params: {
     });
   }
 
-  const slug = company.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const filename = `circulariq-${slug || 'company'}-report-${new Date().toISOString().slice(0, 10)}.pdf`;
+  const companySlug = company.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const branchSlug = scopeSubsidiary
+    ? scopeSubsidiary.town.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+    : isConsolidated
+      ? 'consolidated'
+      : '';
+  const suffix = branchSlug ? `-${branchSlug}` : '';
+  const filename = `circulariq-${companySlug || 'company'}${suffix}-report-${new Date().toISOString().slice(0, 10)}.pdf`;
   doc.save(filename);
   return filename;
 }
