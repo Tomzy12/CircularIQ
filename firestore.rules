@@ -1,0 +1,294 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isCompanyOwner(companyId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/companies/$(companyId))
+        && get(/databases/$(database)/documents/companies/$(companyId)).data.ownerId == request.auth.uid;
+    }
+
+    // Domain validation helpers (strict allowlists & size bounds)
+    function isValidIndustry(val) {
+      return val in [
+        'Beverage & Bottling',
+        'FMCG & Food',
+        'Retail & Logistics',
+        'Cosmetics & Personal Care',
+        'Manufacturing',
+        'NGO & Programme',
+        'Other'
+      ];
+    }
+
+    function isValidCurrency(val) {
+      return val in ['KES', 'UGX', 'TZS', 'NGN', 'ZAR', 'GHS', 'USD'];
+    }
+
+    function isValidAccent(val) {
+      return val in ['forest', 'slate', 'ocean', 'amber', 'earth'];
+    }
+
+    function isValidWidgetList(listVal) {
+      return listVal is list
+        && listVal.size() >= 1
+        && listVal.size() <= 10
+        && listVal[0] is string
+        && listVal.hasOnly([
+          'kpi_footprint',
+          'kpi_recycled',
+          'kpi_compliance',
+          'kpi_insights',
+          'chart_monthly',
+          'breakdown_polymer',
+          'breakdown_category',
+          'top_recommendation',
+          'epr_exposure',
+          'target_progress'
+        ]);
+    }
+
+    function isValidCompany(data) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.industry is string && isValidIndustry(data.industry)
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 60
+        && data.currency is string && isValidCurrency(data.currency)
+        && (data.eprRatePerKg is int || data.eprRatePerKg is float)
+        && data.eprRatePerKg >= 0 && data.eprRatePerKg <= 10000
+        && (data.targetRecycledPct is int || data.targetRecycledPct is float)
+        && data.targetRecycledPct >= 0 && data.targetRecycledPct <= 100
+        && (data.monthlyTargetKg is int || data.monthlyTargetKg is float)
+        && data.monthlyTargetKg >= 0 && data.monthlyTargetKg <= 100000000
+        && data.accentColor is string && isValidAccent(data.accentColor)
+        && isValidWidgetList(data.visibleWidgets)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPolymer(val) {
+      return val in ['PET', 'HDPE', 'LDPE', 'PP', 'PS', 'PVC', 'Multi-layer', 'Other'];
+    }
+
+    function isValidCategory(val) {
+      return val in [
+        'Bottles & Jars',
+        'Films & Wraps',
+        'Rigid Containers',
+        'Sachets & Pouches',
+        'Crates & Pallets',
+        'Other'
+      ];
+    }
+
+    function isValidEntry(data, companyId) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.companyId is string
+        && data.companyId == companyId
+        && data.month is string && data.month.size() == 7 && data.month.matches('^\\d{4}-\\d{2}$')
+        && data.material is string && isValidPolymer(data.material)
+        && data.category is string && isValidCategory(data.category)
+        && (data.weightKg is int || data.weightKg is float)
+        && data.weightKg > 0 && data.weightKg <= 100000000
+        && (data.recycledPct is int || data.recycledPct is float)
+        && data.recycledPct >= 0 && data.recycledPct <= 100
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidComplianceStatus(val) {
+      return val in ['met', 'partly_met', 'open'];
+    }
+
+    function isValidCompliance(data, companyId) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.companyId is string
+        && data.companyId == companyId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.framework is string && data.framework.size() >= 1 && data.framework.size() <= 100
+        && data.status is string && isValidComplianceStatus(data.status)
+        && data.owner is string && data.owner.size() >= 1 && data.owner.size() <= 80
+        && data.dueDate is string && data.dueDate.size() == 10 && data.dueDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Company Workspaces
+    match /companies/{companyId} {
+      allow get: if isSignedIn() && isValidId(companyId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(companyId)
+        && incoming().keys().hasAll([
+          'ownerId', 'name', 'industry', 'country', 'currency',
+          'eprRatePerKg', 'targetRecycledPct', 'monthlyTargetKg',
+          'accentColor', 'visibleWidgets', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'name', 'industry', 'country', 'currency',
+          'eprRatePerKg', 'targetRecycledPct', 'monthlyTargetKg',
+          'accentColor', 'visibleWidgets', 'createdAt', 'updatedAt'
+        ])
+        && isValidCompany(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(companyId)
+        && isValidCompany(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'industry', 'country', 'currency',
+            'eprRatePerKg', 'targetRecycledPct', 'monthlyTargetKg',
+            'accentColor', 'visibleWidgets', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(companyId)
+        && existing().ownerId == request.auth.uid;
+
+      // Plastic & Packaging Entries subcollection
+      match /entries/{entryId} {
+        allow get: if isSignedIn()
+          && isValidId(companyId)
+          && isValidId(entryId)
+          && existing().ownerId == request.auth.uid
+          && isCompanyOwner(companyId);
+
+        allow list: if isSignedIn()
+          && existing().ownerId == request.auth.uid
+          && isCompanyOwner(companyId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidId(entryId)
+          && incoming().keys().hasAll([
+            'ownerId', 'companyId', 'month', 'material', 'category',
+            'weightKg', 'recycledPct', 'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'ownerId', 'companyId', 'month', 'material', 'category',
+            'weightKg', 'recycledPct', 'notes', 'createdAt', 'updatedAt'
+          ])
+          && isValidEntry(incoming(), companyId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isCompanyOwner(companyId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidId(entryId)
+          && isValidEntry(incoming(), companyId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().companyId == existing().companyId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isCompanyOwner(companyId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'month', 'material', 'category', 'weightKg', 'recycledPct', 'notes', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidId(entryId)
+          && existing().ownerId == request.auth.uid
+          && isCompanyOwner(companyId);
+      }
+
+      // EPR & Sustainability Compliance subcollection
+      match /compliance/{itemId} {
+        allow get: if isSignedIn()
+          && isValidId(companyId)
+          && isValidId(itemId)
+          && existing().ownerId == request.auth.uid
+          && isCompanyOwner(companyId);
+
+        allow list: if isSignedIn()
+          && existing().ownerId == request.auth.uid
+          && isCompanyOwner(companyId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidId(itemId)
+          && incoming().keys().hasAll([
+            'ownerId', 'companyId', 'title', 'framework',
+            'status', 'owner', 'dueDate', 'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'ownerId', 'companyId', 'title', 'framework',
+            'status', 'owner', 'dueDate', 'notes', 'createdAt', 'updatedAt'
+          ])
+          && isValidCompliance(incoming(), companyId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isCompanyOwner(companyId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidId(itemId)
+          && isValidCompliance(incoming(), companyId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().companyId == existing().companyId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isCompanyOwner(companyId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'framework', 'status', 'owner', 'dueDate', 'notes', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidId(itemId)
+          && existing().ownerId == request.auth.uid
+          && isCompanyOwner(companyId);
+      }
+    }
+  }
+}

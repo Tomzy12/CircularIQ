@@ -1,0 +1,6 @@
+{
+  "name": "CircularIQ",
+  "description": "Measure, track, and reduce your business plastic and packaging footprint, monitor EPR compliance, and turn material data into measurable action.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

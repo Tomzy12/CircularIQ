@@ -1,0 +1,560 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  deleteField,
+} from 'firebase/firestore';
+
+import {
+  SEED_COMPLIANCE,
+  createSeedEntries,
+  type ComplianceItem,
+  type ComplianceStatus,
+  type PlasticEntry,
+} from './circulariq';
+import { OperationType, auth, db, handleFirestoreError } from './firebase';
+
+export const INDUSTRIES = [
+  'Beverage & Bottling',
+  'FMCG & Food',
+  'Retail & Logistics',
+  'Cosmetics & Personal Care',
+  'Manufacturing',
+  'NGO & Programme',
+  'Other',
+] as const;
+
+export type CompanyIndustry = (typeof INDUSTRIES)[number];
+
+export const CURRENCIES = ['KES', 'UGX', 'TZS', 'NGN', 'ZAR', 'GHS', 'USD'] as const;
+export type CurrencyCode = (typeof CURRENCIES)[number];
+
+export const ACCENT_COLORS = ['forest', 'slate', 'ocean', 'amber', 'earth'] as const;
+export type AccentColorKey = (typeof ACCENT_COLORS)[number];
+
+export const DASHBOARD_WIDGETS = [
+  { id: 'kpi_footprint', label: '12-month footprint KPI', group: 'KPI Strip' },
+  { id: 'kpi_recycled', label: 'Recycled content KPI', group: 'KPI Strip' },
+  { id: 'kpi_compliance', label: 'Compliance readiness KPI', group: 'KPI Strip' },
+  { id: 'kpi_insights', label: 'Actionable insights KPI', group: 'KPI Strip' },
+  { id: 'target_progress', label: 'Company sustainability targets', group: 'Planning' },
+  { id: 'epr_exposure', label: 'Estimated EPR fee exposure', group: 'Planning' },
+  { id: 'chart_monthly', label: 'Monthly plastic trend chart', group: 'Analytics' },
+  { id: 'breakdown_polymer', label: 'Footprint by polymer', group: 'Analytics' },
+  { id: 'breakdown_category', label: 'Footprint by packaging format', group: 'Analytics' },
+  { id: 'top_recommendation', label: 'Top recommendation spotlight', group: 'Analytics' },
+] as const;
+
+export type WidgetId = (typeof DASHBOARD_WIDGETS)[number]['id'];
+
+export const DEFAULT_WIDGETS: WidgetId[] = [
+  'kpi_footprint',
+  'kpi_recycled',
+  'kpi_compliance',
+  'kpi_insights',
+  'target_progress',
+  'epr_exposure',
+  'chart_monthly',
+  'breakdown_polymer',
+  'breakdown_category',
+  'top_recommendation',
+];
+
+export interface AccentPalette {
+  label: string;
+  primary: string;
+  primaryHover: string;
+  softBg: string;
+  softText: string;
+}
+
+export const ACCENT_PALETTES: Record<AccentColorKey, AccentPalette> = {
+  forest: {
+    label: 'Forest Green',
+    primary: '#14533c',
+    primaryHover: '#0e3d2c',
+    softBg: '#e6efe9',
+    softText: '#113c2c',
+  },
+  slate: {
+    label: 'Industrial Slate',
+    primary: '#1e3a4c',
+    primaryHover: '#152a38',
+    softBg: '#e8eef2',
+    softText: '#183040',
+  },
+  ocean: {
+    label: 'Coastal Teal',
+    primary: '#0f5c63',
+    primaryHover: '#0a4348',
+    softBg: '#e6f2f3',
+    softText: '#0c464b',
+  },
+  amber: {
+    label: 'Savanna Ochre',
+    primary: '#7c4a12',
+    primaryHover: '#5e370c',
+    softBg: '#f6efe4',
+    softText: '#5c360b',
+  },
+  earth: {
+    label: 'Highland Umber',
+    primary: '#4b3b32',
+    primaryHover: '#362a24',
+    softBg: '#f0ece9',
+    softText: '#382c25',
+  },
+};
+
+export interface CompanyProfile {
+  id: string;
+  ownerId: string;
+  name: string;
+  industry: CompanyIndustry;
+  country: string;
+  currency: CurrencyCode;
+  eprRatePerKg: number;
+  targetRecycledPct: number;
+  monthlyTargetKg: number;
+  accentColor: AccentColorKey;
+  visibleWidgets: WidgetId[];
+}
+
+export const DEFAULT_DEMO_COMPANY: CompanyProfile = {
+  id: 'demo-company',
+  ownerId: 'local-demo',
+  name: 'Nairobi Beverages Ltd (Demo)',
+  industry: 'Beverage & Bottling',
+  country: 'Kenya',
+  currency: 'KES',
+  eprRatePerKg: 5,
+  targetRecycledPct: 35,
+  monthlyTargetKg: 20000,
+  accentColor: 'forest',
+  visibleWidgets: [...DEFAULT_WIDGETS],
+};
+
+function sanitizeId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+}
+
+function makeDocId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 9);
+  return sanitizeId(`${prefix}_${Date.now()}_${rand}`);
+}
+
+export function clampCompanyPayload(input: Omit<CompanyProfile, 'id' | 'ownerId'>) {
+  const name = input.name.trim().slice(0, 80) || 'My Company';
+  const country = input.country.trim().slice(0, 60) || 'Kenya';
+  const eprRatePerKg = Math.min(10000, Math.max(0, Number(input.eprRatePerKg) || 0));
+  const targetRecycledPct = Math.min(100, Math.max(0, Math.round(Number(input.targetRecycledPct) || 0)));
+  const monthlyTargetKg = Math.min(100000000, Math.max(0, Math.round(Number(input.monthlyTargetKg) || 0)));
+  const allowedWidgetSet = new Set<string>(DASHBOARD_WIDGETS.map((w) => w.id));
+  const deduped = Array.from(new Set(input.visibleWidgets)).filter((id) =>
+    allowedWidgetSet.has(id),
+  ) as WidgetId[];
+  const visibleWidgets: WidgetId[] = deduped.length > 0 ? deduped.slice(0, 10) : ['kpi_footprint', 'chart_monthly'];
+
+  return {
+    name,
+    industry: input.industry,
+    country,
+    currency: input.currency,
+    eprRatePerKg,
+    targetRecycledPct,
+    monthlyTargetKg,
+    accentColor: input.accentColor,
+    visibleWidgets,
+  };
+}
+
+export async function loadUserCompanies(uid: string): Promise<CompanyProfile[]> {
+  const path = 'companies';
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(25));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ownerId: String(data.ownerId ?? uid),
+        name: String(data.name ?? 'Company'),
+        industry: (data.industry as CompanyIndustry) ?? 'Other',
+        country: String(data.country ?? 'Kenya'),
+        currency: (data.currency as CurrencyCode) ?? 'KES',
+        eprRatePerKg: Number(data.eprRatePerKg ?? 5),
+        targetRecycledPct: Number(data.targetRecycledPct ?? 30),
+        monthlyTargetKg: Number(data.monthlyTargetKg ?? 20000),
+        accentColor: (data.accentColor as AccentColorKey) ?? 'forest',
+        visibleWidgets:
+          Array.isArray(data.visibleWidgets) && data.visibleWidgets.length > 0
+            ? (data.visibleWidgets as WidgetId[])
+            : [...DEFAULT_WIDGETS],
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createCompanyWorkspace(
+  uid: string,
+  input: Omit<CompanyProfile, 'id' | 'ownerId'>,
+  seedSampleData: boolean,
+): Promise<CompanyProfile> {
+  const companyId = makeDocId('co');
+  const path = `companies/${companyId}`;
+  const clean = clampCompanyPayload(input);
+
+  try {
+    await setDoc(doc(db, 'companies', companyId), {
+      ownerId: uid,
+      ...clean,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (seedSampleData) {
+      // Seed a concise starter set (<= 10 docs) once on explicit user creation
+      const batch = writeBatch(db);
+      const seedEntries = createSeedEntries().slice(-6);
+      seedEntries.forEach((entry, idx) => {
+        const entryId = makeDocId(`seed${idx}`);
+        const ref = doc(db, 'companies', companyId, 'entries', entryId);
+        const payload: Record<string, unknown> = {
+          ownerId: uid,
+          companyId,
+          month: entry.month,
+          material: entry.material,
+          category: entry.category,
+          weightKg: Math.min(100000000, Math.max(1, Math.round(entry.weightKg))),
+          recycledPct: Math.min(100, Math.max(0, Math.round(entry.recycledPct))),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (entry.notes) payload.notes = entry.notes.slice(0, 300);
+        batch.set(ref, payload);
+      });
+
+      SEED_COMPLIANCE.slice(0, 4).forEach((item, idx) => {
+        const compId = makeDocId(`comp${idx}`);
+        const ref = doc(db, 'companies', companyId, 'compliance', compId);
+        const payload: Record<string, unknown> = {
+          ownerId: uid,
+          companyId,
+          title: item.title.slice(0, 160),
+          framework: item.framework.slice(0, 100),
+          status: item.status,
+          owner: item.owner.slice(0, 80),
+          dueDate: item.dueDate,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (item.notes) payload.notes = item.notes.slice(0, 400);
+        batch.set(ref, payload);
+      });
+
+      await batch.commit();
+    }
+
+    return {
+      id: companyId,
+      ownerId: uid,
+      ...clean,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCompanyWorkspace(
+  companyId: string,
+  input: Omit<CompanyProfile, 'id' | 'ownerId'>,
+): Promise<Omit<CompanyProfile, 'id' | 'ownerId'>> {
+  const path = `companies/${companyId}`;
+  const clean = clampCompanyPayload(input);
+  try {
+    await updateDoc(doc(db, 'companies', companyId), {
+      ...clean,
+      updatedAt: serverTimestamp(),
+    });
+    return clean;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCompanyWorkspace(companyId: string): Promise<void> {
+  const path = `companies/${companyId}`;
+  try {
+    await deleteDoc(doc(db, 'companies', companyId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function loadCompanyRecords(uid: string, companyId: string): Promise<{
+  entries: PlasticEntry[];
+  compliance: ComplianceItem[];
+}> {
+  const entriesPath = `companies/${companyId}/entries`;
+  const compliancePath = `companies/${companyId}/compliance`;
+
+  try {
+    const entriesQuery = query(
+      collection(db, entriesPath),
+      where('ownerId', '==', uid),
+      limit(200),
+    );
+    const compQuery = query(
+      collection(db, compliancePath),
+      where('ownerId', '==', uid),
+      limit(100),
+    );
+
+    const [entriesSnap, compSnap] = await Promise.all([
+      getDocs(entriesQuery),
+      getDocs(compQuery),
+    ]);
+
+    const entries: PlasticEntry[] = entriesSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        month: String(data.month),
+        material: data.material as PlasticEntry['material'],
+        category: data.category as PlasticEntry['category'],
+        weightKg: Number(data.weightKg),
+        recycledPct: Number(data.recycledPct),
+        notes: typeof data.notes === 'string' ? data.notes : undefined,
+      };
+    });
+
+    const compliance: ComplianceItem[] = compSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        title: String(data.title),
+        framework: String(data.framework),
+        status: data.status as ComplianceStatus,
+        owner: String(data.owner),
+        dueDate: String(data.dueDate),
+        notes: typeof data.notes === 'string' ? data.notes : undefined,
+      };
+    });
+
+    return { entries, compliance };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, entriesPath);
+  }
+}
+
+export async function addEntryToFirestore(
+  companyId: string,
+  entry: Omit<PlasticEntry, 'id'>,
+): Promise<PlasticEntry> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Not signed in');
+  const entryId = makeDocId('ent');
+  const path = `companies/${companyId}/entries/${entryId}`;
+
+  const weightKg = Math.min(100000000, Math.max(1, Math.round(entry.weightKg)));
+  const recycledPct = Math.min(100, Math.max(0, Math.round(entry.recycledPct)));
+  const notes = entry.notes?.trim().slice(0, 300);
+
+  const payload: Record<string, unknown> = {
+    ownerId: uid,
+    companyId,
+    month: entry.month,
+    material: entry.material,
+    category: entry.category,
+    weightKg,
+    recycledPct,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (notes) payload.notes = notes;
+
+  try {
+    await setDoc(doc(db, 'companies', companyId, 'entries', entryId), payload);
+    return {
+      id: entryId,
+      month: entry.month,
+      material: entry.material,
+      category: entry.category,
+      weightKg,
+      recycledPct,
+      notes: notes || undefined,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function addBulkEntriesToFirestore(
+  companyId: string,
+  entries: Array<Omit<PlasticEntry, 'id'>>,
+): Promise<PlasticEntry[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Not signed in');
+  const path = `companies/${companyId}/entries`;
+
+  const created: PlasticEntry[] = [];
+  // Chunk into batches of 400 to stay safely within Firestore batch limits
+  for (let start = 0; start < entries.length; start += 400) {
+    const slice = entries.slice(start, start + 400);
+    const batch = writeBatch(db);
+    slice.forEach((entry, idx) => {
+      const entryId = makeDocId(`blk${start + idx}`);
+      const weightKg = Math.min(100000000, Math.max(1, Math.round(entry.weightKg)));
+      const recycledPct = Math.min(100, Math.max(0, Math.round(entry.recycledPct)));
+      const notes = entry.notes?.trim().slice(0, 300);
+
+      const payload: Record<string, unknown> = {
+        ownerId: uid,
+        companyId,
+        month: entry.month,
+        material: entry.material,
+        category: entry.category,
+        weightKg,
+        recycledPct,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (notes) payload.notes = notes;
+      batch.set(doc(db, 'companies', companyId, 'entries', entryId), payload);
+      created.push({
+        id: entryId,
+        month: entry.month,
+        material: entry.material,
+        category: entry.category,
+        weightKg,
+        recycledPct,
+        notes: notes || undefined,
+      });
+    });
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+  return created;
+}
+
+export async function updateEntryInFirestore(
+  companyId: string,
+  entryId: string,
+  patch: Partial<Omit<PlasticEntry, 'id'>>,
+): Promise<void> {
+  const path = `companies/${companyId}/entries/${entryId}`;
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.weightKg !== undefined) {
+    payload.weightKg = Math.min(100000000, Math.max(1, Math.round(patch.weightKg)));
+  }
+  if (patch.recycledPct !== undefined) {
+    payload.recycledPct = Math.min(100, Math.max(0, Math.round(patch.recycledPct)));
+  }
+  if ('notes' in patch) {
+    const clean = patch.notes?.trim().slice(0, 300);
+    payload.notes = clean ? clean : deleteField();
+  }
+  try {
+    await updateDoc(doc(db, 'companies', companyId, 'entries', entryId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteEntryFromFirestore(
+  companyId: string,
+  entryId: string,
+): Promise<void> {
+  const path = `companies/${companyId}/entries/${entryId}`;
+  try {
+    await deleteDoc(doc(db, 'companies', companyId, 'entries', entryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function addComplianceToFirestore(
+  companyId: string,
+  item: Omit<ComplianceItem, 'id'>,
+): Promise<ComplianceItem> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Not signed in');
+  const itemId = makeDocId('cmp');
+  const path = `companies/${companyId}/compliance/${itemId}`;
+
+  const title = item.title.trim().slice(0, 160);
+  const framework = item.framework.trim().slice(0, 100) || 'Internal Policy';
+  const owner = item.owner.trim().slice(0, 80) || 'Unassigned';
+  const notes = item.notes?.trim().slice(0, 400);
+
+  const payload: Record<string, unknown> = {
+    ownerId: uid,
+    companyId,
+    title,
+    framework,
+    status: item.status,
+    owner,
+    dueDate: item.dueDate,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (notes) payload.notes = notes;
+
+  try {
+    await setDoc(doc(db, 'companies', companyId, 'compliance', itemId), payload);
+    return {
+      id: itemId,
+      title,
+      framework,
+      status: item.status,
+      owner,
+      dueDate: item.dueDate,
+      notes: notes || undefined,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateComplianceStatusInFirestore(
+  companyId: string,
+  itemId: string,
+  status: ComplianceStatus,
+): Promise<void> {
+  const path = `companies/${companyId}/compliance/${itemId}`;
+  try {
+    await updateDoc(doc(db, 'companies', companyId, 'compliance', itemId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteComplianceFromFirestore(
+  companyId: string,
+  itemId: string,
+): Promise<void> {
+  const path = `companies/${companyId}/compliance/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'companies', companyId, 'compliance', itemId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

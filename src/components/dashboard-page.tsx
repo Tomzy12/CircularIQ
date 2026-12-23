@@ -1,0 +1,861 @@
+import { useState, type CSSProperties } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  BarChart3,
+  Building2,
+  Calculator,
+  ClipboardList,
+  Download,
+  Lightbulb,
+  LogIn,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Target,
+} from 'lucide-react';
+
+import {
+  ACCENT_PALETTES,
+  type CompanyProfile,
+  type WidgetId,
+} from '@/src/lib/company';
+import {
+  exportAuditCsv,
+  type ComplianceItem,
+  type ComplianceStatus,
+  type DashboardMetrics,
+  type PlasticEntry,
+  type Recommendation,
+} from '@/src/lib/circulariq';
+import { CompanyCustomizer } from './circulariq/company-customizer';
+import { ComplianceAndActions } from './circulariq/compliance-and-actions';
+import { DataIntake } from './circulariq/data-intake';
+import { PlasticCalculator } from './circulariq/plastic-calculator';
+
+export type DashboardTab = 'overview' | 'calculator' | 'data' | 'compliance';
+
+interface DashboardPageProps {
+  user: User | null;
+  signingIn: boolean;
+  onSignIn: () => void;
+  companies: CompanyProfile[];
+  activeCompany: CompanyProfile;
+  loadingData: boolean;
+  savingCompany: boolean;
+  onSelectCompany: (companyId: string) => void;
+  onCreateCompany: (
+    data: Omit<CompanyProfile, 'id' | 'ownerId'>,
+    options?: { seedSampleData?: boolean },
+  ) => Promise<void>;
+  onUpdateCompany: (data: Omit<CompanyProfile, 'id' | 'ownerId'>) => Promise<void>;
+  onDeleteCompany: () => Promise<void>;
+  activeTab: DashboardTab;
+  onChangeTab: (tab: DashboardTab) => void;
+  entries: PlasticEntry[];
+  compliance: ComplianceItem[];
+  metrics: DashboardMetrics;
+  recommendations: Recommendation[];
+  onAddEntry: (entry: Omit<PlasticEntry, 'id'>) => void;
+  onUpdateEntry: (id: string, patch: Partial<Omit<PlasticEntry, 'id'>>) => void;
+  onAddBulkEntries: (entries: Array<Omit<PlasticEntry, 'id'>>) => void;
+  onDeleteEntry: (id: string) => void;
+  onUpdateComplianceStatus: (id: string, status: ComplianceStatus) => void;
+  onAddComplianceItem: (item: Omit<ComplianceItem, 'id'>) => void;
+  onDeleteComplianceItem: (id: string) => void;
+  onResetDemoData: () => void;
+}
+
+export function DashboardPage({
+  user,
+  signingIn,
+  onSignIn,
+  companies,
+  activeCompany,
+  loadingData,
+  savingCompany,
+  onSelectCompany,
+  onCreateCompany,
+  onUpdateCompany,
+  onDeleteCompany,
+  activeTab,
+  onChangeTab,
+  entries,
+  compliance,
+  metrics,
+  recommendations,
+  onAddEntry,
+  onUpdateEntry,
+  onAddBulkEntries,
+  onDeleteEntry,
+  onUpdateComplianceStatus,
+  onAddComplianceItem,
+  onDeleteComplianceItem,
+  onResetDemoData,
+}: DashboardPageProps) {
+  const [hoveredMonthIdx, setHoveredMonthIdx] = useState<number | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [customizerMode, setCustomizerMode] = useState<'edit' | 'create' | null>(null);
+
+  const palette = ACCENT_PALETTES[activeCompany.accentColor] ?? ACCENT_PALETTES.forest;
+  const themedStyle = {
+    '--color-primary': palette.primary,
+    '--color-primary-hover': palette.primaryHover,
+    '--color-secondary': palette.softBg,
+    '--color-secondary-foreground': palette.softText,
+  } as CSSProperties;
+
+  const hasWidget = (id: WidgetId) => activeCompany.visibleWidgets.includes(id);
+
+  const kpiCount = [
+    hasWidget('kpi_footprint'),
+    hasWidget('kpi_recycled'),
+    hasWidget('kpi_compliance'),
+    hasWidget('kpi_insights'),
+  ].filter(Boolean).length;
+
+  const maxMonthlyKg = Math.max(1, ...metrics.monthlySeries.map((m) => m.totalKg));
+  const latestMonthKg =
+    metrics.monthlySeries.length > 0
+      ? metrics.monthlySeries[metrics.monthlySeries.length - 1].totalKg
+      : 0;
+  const inspectedMonth =
+    hoveredMonthIdx !== null
+      ? metrics.monthlySeries[hoveredMonthIdx]
+      : metrics.monthlySeries[metrics.monthlySeries.length - 1] ?? null;
+
+  const estimatedAnnualEprFee = Math.round(metrics.totalKg * activeCompany.eprRatePerKg);
+  const pcrTargetRatio =
+    activeCompany.targetRecycledPct > 0
+      ? Math.min(100, Math.round((metrics.avgRecycledPct / activeCompany.targetRecycledPct) * 100))
+      : 100;
+  const monthlyCeilingRatio =
+    activeCompany.monthlyTargetKg > 0
+      ? Math.min(100, Math.round((latestMonthKg / activeCompany.monthlyTargetKg) * 100))
+      : 0;
+  const overMonthlyCeiling =
+    activeCompany.monthlyTargetKg > 0 && latestMonthKg > activeCompany.monthlyTargetKg;
+
+  function handleExportAudit() {
+    const csv = exportAuditCsv(entries);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeSlug = activeCompany.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    a.href = url;
+    a.download = `circulariq-${safeSlug}-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <main style={themedStyle} className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
+      {/* Guest Sign-In Banner */}
+      {!user && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-secondary/70 px-5 py-3.5 text-sm">
+          <p className="text-secondary-foreground">
+            <span className="font-semibold">Local preview mode.</span> Sign in with Google to save
+            custom dashboards for multiple companies in the cloud.
+          </p>
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={onSignIn}
+            className="cursor-pointer inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground whitespace-nowrap transition-colors hover:bg-primary-hover disabled:opacity-60"
+          >
+            <LogIn className="size-3.5" aria-hidden="true" />
+            {signingIn ? 'Signing in...' : 'Sign in with Google'}
+          </button>
+        </div>
+      )}
+
+      {/* Company Switcher & Workspace Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium text-muted-foreground">
+            {activeCompany.industry} <span aria-hidden="true">·</span> {activeCompany.country}{' '}
+            <span aria-hidden="true">·</span> {activeCompany.currency}
+          </p>
+          <h1 className="mt-1 font-display text-3xl font-extrabold tracking-tight text-foreground sm:text-4xl">
+            {activeCompany.name}
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Company Switcher */}
+          <div className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-card px-3">
+            <Building2 className="size-4 text-primary shrink-0" aria-hidden="true" />
+            <label className="sr-only" htmlFor="company-switcher">
+              Select company workspace
+            </label>
+            <select
+              id="company-switcher"
+              value={activeCompany.id}
+              onChange={(e) => {
+                if (e.target.value === '__create__') {
+                  setCustomizerMode('create');
+                } else {
+                  onSelectCompany(e.target.value);
+                }
+              }}
+              className="max-w-[180px] cursor-pointer bg-transparent text-xs font-semibold text-foreground focus:outline-none"
+            >
+              {companies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+              <option value="__create__">+ New company dashboard</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCustomizerMode('create')}
+            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted"
+          >
+            <Plus className="size-3.5 text-primary" aria-hidden="true" />
+            New company
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCustomizerMode('edit')}
+            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted"
+          >
+            <SlidersHorizontal className="size-3.5 text-primary" aria-hidden="true" />
+            Customize
+          </button>
+
+          {!user && (
+            confirmReset ? (
+              <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
+                <span className="text-muted-foreground">Reset sample data?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResetDemoData();
+                    setConfirmReset(false);
+                  }}
+                  className="cursor-pointer font-semibold text-clay hover:underline"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="cursor-pointer font-medium text-muted-foreground hover:text-foreground"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-muted-foreground whitespace-nowrap transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <RotateCcw className="size-3.5" aria-hidden="true" />
+                Reset
+              </button>
+            )
+          )}
+
+          <button
+            type="button"
+            onClick={handleExportAudit}
+            disabled={entries.length === 0}
+            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground whitespace-nowrap transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Download className="size-3.5" aria-hidden="true" />
+            Export CSV
+          </button>
+        </div>
+      </div>
+
+      {/* Segmented Navigation Tabs */}
+      <div
+        role="tablist"
+        aria-label="Workspace sections"
+        className="mt-7 inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'overview'}
+          onClick={() => onChangeTab('overview')}
+          className={`cursor-pointer inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+            activeTab === 'overview'
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+          }`}
+        >
+          <BarChart3 className="size-4" aria-hidden="true" />
+          Overview &amp; Trends
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'calculator'}
+          onClick={() => onChangeTab('calculator')}
+          className={`cursor-pointer inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+            activeTab === 'calculator'
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+          }`}
+        >
+          <Calculator className="size-4" aria-hidden="true" />
+          Calculator
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'data'}
+          onClick={() => onChangeTab('data')}
+          className={`cursor-pointer inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+            activeTab === 'data'
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+          }`}
+        >
+          <ClipboardList className="size-4" aria-hidden="true" />
+          Log &amp; Import ({entries.length})
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'compliance'}
+          onClick={() => onChangeTab('compliance')}
+          className={`cursor-pointer inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+            activeTab === 'compliance'
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+          }`}
+        >
+          <ShieldCheck className="size-4" aria-hidden="true" />
+          Compliance &amp; Actions ({recommendations.length})
+        </button>
+      </div>
+
+      {/* Loading skeleton */}
+      {loadingData ? (
+        <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-28 rounded-2xl border border-border bg-card p-5 animate-pulse" />
+          ))}
+        </div>
+      ) : (
+        <div className="mt-8">
+          {activeTab === 'overview' && (
+            <div className="space-y-6">
+              {/* Customizable KPI Strip */}
+              {kpiCount > 0 && (
+                <section
+                  aria-label="Key footprint metrics"
+                  className={`grid gap-4 sm:grid-cols-2 ${
+                    kpiCount >= 4
+                      ? 'lg:grid-cols-4'
+                      : kpiCount === 3
+                        ? 'lg:grid-cols-3'
+                        : kpiCount === 2
+                          ? 'lg:grid-cols-2'
+                          : 'lg:grid-cols-1'
+                  }`}
+                >
+                  {hasWidget('kpi_footprint') && (
+                    <div className="rounded-2xl border border-border bg-card p-5">
+                      <p className="text-xs font-medium text-muted-foreground">12-month footprint</p>
+                      <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-foreground">
+                        {metrics.totalTonnes}{' '}
+                        <span className="font-sans text-base font-normal text-muted-foreground">t</span>
+                      </p>
+                      <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
+                        {metrics.totalKg.toLocaleString()} kg logged
+                      </p>
+                    </div>
+                  )}
+
+                  {hasWidget('kpi_recycled') && (
+                    <div className="rounded-2xl border border-border bg-secondary p-5">
+                      <p className="text-xs font-medium text-secondary-foreground/80">
+                        Recycled content
+                      </p>
+                      <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-secondary-foreground">
+                        {metrics.avgRecycledPct}%
+                      </p>
+                      <p className="mt-1 font-mono text-xs tabular-nums text-secondary-foreground/80">
+                        {metrics.recycledKg.toLocaleString()} kg PCR ·{' '}
+                        {metrics.virginKg.toLocaleString()} kg virgin
+                      </p>
+                    </div>
+                  )}
+
+                  {hasWidget('kpi_compliance') && (
+                    <div className="rounded-2xl border border-border bg-sand-surface p-5">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        Compliance readiness
+                      </p>
+                      <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-foreground">
+                        {metrics.compliancePct}%
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {metrics.metCount} met · {metrics.partlyMetCount} partial ·{' '}
+                        {metrics.openCount} open
+                      </p>
+                    </div>
+                  )}
+
+                  {hasWidget('kpi_insights') && (
+                    <div className="rounded-2xl border border-border bg-card p-5">
+                      <p className="text-xs font-medium text-muted-foreground">Actionable insights</p>
+                      <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-foreground">
+                        {recommendations.length}
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {metrics.momDeltaPct === null ? (
+                          'Add 2+ months for trend'
+                        ) : (
+                          <>
+                            <span className="font-mono tabular-nums font-medium text-foreground">
+                              {metrics.momDeltaPct > 0
+                                ? `+${metrics.momDeltaPct}%`
+                                : `${metrics.momDeltaPct}%`}
+                            </span>{' '}
+                            vs previous month
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Optional Planning Row: Company Targets & EPR Exposure */}
+              {(hasWidget('target_progress') || hasWidget('epr_exposure')) && (
+                <div
+                  className={`grid gap-6 ${
+                    hasWidget('target_progress') && hasWidget('epr_exposure')
+                      ? 'lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.6fr)]'
+                      : ''
+                  }`}
+                >
+                  {hasWidget('target_progress') && (
+                    <section className="rounded-2xl border border-border bg-card p-6">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Target className="size-4 text-primary" aria-hidden="true" />
+                          <h2 className="font-display text-lg font-bold text-foreground">
+                            Company sustainability targets
+                          </h2>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setCustomizerMode('edit')}
+                          className="cursor-pointer text-xs font-semibold text-primary hover:underline underline-offset-4"
+                        >
+                          Edit targets
+                        </button>
+                      </div>
+
+                      <div className="mt-5 grid gap-5 sm:grid-cols-2">
+                        <div>
+                          <div className="flex items-baseline justify-between text-xs">
+                            <span className="font-medium text-foreground">
+                              PCR recycled content goal
+                            </span>
+                            <span className="font-mono tabular-nums text-muted-foreground">
+                              {metrics.avgRecycledPct}% / {activeCompany.targetRecycledPct}%
+                            </span>
+                          </div>
+                          <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                              className="h-full rounded-full bg-primary transition-all"
+                              style={{ width: `${pcrTargetRatio}%` }}
+                            />
+                          </div>
+                          <p className="mt-1.5 text-[11px] text-muted-foreground">
+                            {metrics.avgRecycledPct >= activeCompany.targetRecycledPct
+                              ? 'On or above annual recycled content target.'
+                              : `${activeCompany.targetRecycledPct - metrics.avgRecycledPct} percentage points below target.`}
+                          </p>
+                        </div>
+
+                        <div>
+                          <div className="flex items-baseline justify-between text-xs">
+                            <span className="font-medium text-foreground">
+                              Latest month ceiling
+                            </span>
+                            <span className="font-mono tabular-nums text-muted-foreground">
+                              {latestMonthKg.toLocaleString()} /{' '}
+                              {activeCompany.monthlyTargetKg.toLocaleString()} kg
+                            </span>
+                          </div>
+                          <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                overMonthlyCeiling ? 'bg-clay' : 'bg-primary'
+                              }`}
+                              style={{ width: `${monthlyCeilingRatio}%` }}
+                            />
+                          </div>
+                          <p
+                            className={`mt-1.5 text-[11px] ${
+                              overMonthlyCeiling
+                                ? 'font-medium text-clay'
+                                : 'text-muted-foreground'
+                            }`}
+                          >
+                            {overMonthlyCeiling
+                              ? `Over monthly ceiling by ${(latestMonthKg - activeCompany.monthlyTargetKg).toLocaleString()} kg.`
+                              : 'Within monthly plastic ceiling.'}
+                          </p>
+                        </div>
+                      </div>
+                    </section>
+                  )}
+
+                  {hasWidget('epr_exposure') && (
+                    <section className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6">
+                      <div>
+                        <p className="text-xs font-medium text-muted-foreground">
+                          Estimated annual EPR liability
+                        </p>
+                        <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-foreground sm:text-3xl">
+                          {activeCompany.currency} {estimatedAnnualEprFee.toLocaleString()}
+                        </p>
+                        <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
+                          Tariff: {activeCompany.currency} {activeCompany.eprRatePerKg}/kg
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onChangeTab('calculator')}
+                        className="cursor-pointer mt-4 text-left text-xs font-semibold text-primary hover:underline underline-offset-4"
+                      >
+                        Simulate fee reduction in calculator
+                      </button>
+                    </section>
+                  )}
+                </div>
+              )}
+
+              {/* 12-Month Stacked Bar Chart */}
+              {hasWidget('chart_monthly') && (
+                <section className="rounded-2xl border border-border bg-card p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <h2 className="font-display text-xl font-bold text-foreground">
+                        Monthly plastic trend
+                      </h2>
+                      <p className="mt-0.5 text-sm text-muted-foreground">
+                        Virgin versus recycled plastic mass over the past 12 months.
+                      </p>
+                    </div>
+
+                    {inspectedMonth && (
+                      <div className="text-right">
+                        <p className="text-xs font-medium text-muted-foreground">
+                          {inspectedMonth.fullLabel}
+                          {inspectedMonth.isSpike ? (
+                            <span className="ml-1.5 font-semibold text-clay">· Spike flagged</span>
+                          ) : null}
+                        </p>
+                        <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-foreground">
+                          {inspectedMonth.totalKg.toLocaleString()} kg{' '}
+                          <span className="font-normal text-muted-foreground">
+                            ({inspectedMonth.recycledKg.toLocaleString()} kg recycled)
+                          </span>
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-medium text-muted-foreground">
+                    <span className="inline-flex items-center gap-2">
+                      <span className="inline-block size-3 rounded-sm bg-primary" aria-hidden="true" />
+                      Virgin plastic
+                    </span>
+                    <span className="inline-flex items-center gap-2">
+                      <span className="inline-block size-3 rounded-sm bg-sand" aria-hidden="true" />
+                      Recycled content (PCR)
+                    </span>
+                    <span className="inline-flex items-center gap-2">
+                      <span className="inline-block size-3 rounded-sm bg-clay" aria-hidden="true" />
+                      Spike above monthly average
+                    </span>
+                  </div>
+
+                  {metrics.totalKg === 0 ? (
+                    <div className="mt-6 rounded-xl border border-dashed border-border bg-background/60 p-10 text-center">
+                      <p className="font-display text-base font-bold text-foreground">
+                        No monthly data yet for {activeCompany.name}
+                      </p>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        Log your first entry, import a CSV spreadsheet, or estimate your footprint
+                        using the calculator.
+                      </p>
+                      <div className="mt-4 flex flex-wrap justify-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => onChangeTab('data')}
+                          className="cursor-pointer inline-flex h-10 items-center rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
+                        >
+                          Log first entry
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeTab('calculator')}
+                          className="cursor-pointer inline-flex h-10 items-center rounded-lg border border-border bg-card px-5 text-sm font-medium text-foreground hover:bg-muted"
+                        >
+                          Open calculator
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-6 flex h-60 items-end gap-2 sm:gap-3">
+                      {metrics.monthlySeries.map((m, i) => {
+                        const totalPct =
+                          m.totalKg > 0 ? Math.max(5, (m.totalKg / maxMonthlyKg) * 100) : 0;
+                        const recycledShare = m.totalKg > 0 ? (m.recycledKg / m.totalKg) * 100 : 0;
+                        const isFocused = hoveredMonthIdx === i;
+                        return (
+                          <button
+                            key={m.month}
+                            type="button"
+                            onMouseEnter={() => setHoveredMonthIdx(i)}
+                            onMouseLeave={() => setHoveredMonthIdx(null)}
+                            onFocus={() => setHoveredMonthIdx(i)}
+                            onBlur={() => setHoveredMonthIdx(null)}
+                            aria-label={`${m.fullLabel}: ${m.totalKg.toLocaleString()} kg total, ${m.recycledKg.toLocaleString()} kg recycled`}
+                            className="cursor-pointer flex h-full flex-1 flex-col items-center justify-end gap-2"
+                          >
+                            <div className="flex w-full flex-1 items-end">
+                              {totalPct > 0 ? (
+                                <div
+                                  className={`flex w-full flex-col justify-end overflow-hidden rounded-t-md transition-opacity ${
+                                    m.isSpike ? 'bg-clay' : 'bg-primary'
+                                  } ${
+                                    hoveredMonthIdx === null || isFocused
+                                      ? 'opacity-95'
+                                      : 'opacity-45'
+                                  }`}
+                                  style={{ height: `${totalPct}%` }}
+                                >
+                                  <div
+                                    className="w-full bg-sand"
+                                    style={{ height: `${recycledShare}%` }}
+                                  />
+                                </div>
+                              ) : (
+                                <div className="h-1 w-full rounded bg-muted" />
+                              )}
+                            </div>
+                            <span
+                              className={`font-mono text-[11px] tabular-nums ${
+                                isFocused
+                                  ? 'font-semibold text-foreground'
+                                  : 'text-muted-foreground'
+                              }`}
+                            >
+                              {m.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Polymer & Category Breakdowns */}
+              {(hasWidget('breakdown_polymer') ||
+                hasWidget('breakdown_category') ||
+                hasWidget('top_recommendation')) && (
+                <div
+                  className={`grid gap-6 ${
+                    hasWidget('breakdown_polymer') &&
+                    (hasWidget('breakdown_category') || hasWidget('top_recommendation'))
+                      ? 'lg:grid-cols-2'
+                      : ''
+                  }`}
+                >
+                  {hasWidget('breakdown_polymer') && (
+                    <section className="rounded-2xl border border-border bg-card p-6">
+                      <h2 className="font-display text-xl font-bold text-foreground">
+                        Footprint by polymer
+                      </h2>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        Identify high-volume resins and hard-to-recycle multi-layer plastics.
+                      </p>
+                      {metrics.byPolymer.length === 0 ? (
+                        <p className="mt-6 text-sm text-muted-foreground">
+                          No polymer records logged yet.
+                        </p>
+                      ) : (
+                        <div className="mt-6 space-y-4">
+                          {metrics.byPolymer.map((row) => (
+                            <div key={row.material}>
+                              <div className="flex items-center justify-between text-sm">
+                                <span
+                                  className={`font-medium ${
+                                    row.material === 'Multi-layer'
+                                      ? 'text-clay'
+                                      : 'text-foreground'
+                                  }`}
+                                >
+                                  {row.material}
+                                  {row.material === 'Multi-layer' && (
+                                    <span className="ml-1.5 text-xs font-normal text-clay">
+                                      · low recyclability
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                                  {row.weightKg.toLocaleString()} kg ({row.sharePct}%)
+                                </span>
+                              </div>
+                              <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-muted">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    row.material === 'Multi-layer' ? 'bg-clay' : 'bg-primary'
+                                  }`}
+                                  style={{ width: `${row.sharePct}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {(hasWidget('breakdown_category') || hasWidget('top_recommendation')) && (
+                    <section className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6">
+                      {hasWidget('breakdown_category') && (
+                        <div>
+                          <h2 className="font-display text-xl font-bold text-foreground">
+                            Footprint by packaging format
+                          </h2>
+                          <p className="mt-1 text-sm text-muted-foreground">
+                            Pinpoint which product formats drive your total plastic mass.
+                          </p>
+                          {metrics.byCategory.length === 0 ? (
+                            <p className="mt-6 text-sm text-muted-foreground">
+                              No packaging format records logged yet.
+                            </p>
+                          ) : (
+                            <div className="mt-6 space-y-4">
+                              {metrics.byCategory.map((row) => (
+                                <div key={row.category}>
+                                  <div className="flex items-center justify-between text-sm">
+                                    <span className="font-medium text-foreground">
+                                      {row.category}
+                                    </span>
+                                    <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                                      {row.weightKg.toLocaleString()} kg ({row.sharePct}%)
+                                    </span>
+                                  </div>
+                                  <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-muted">
+                                    <div
+                                      className="h-full rounded-full bg-primary/80"
+                                      style={{ width: `${row.sharePct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {hasWidget('top_recommendation') && recommendations[0] && (
+                        <div
+                          className={`flex items-start justify-between gap-4 ${
+                            hasWidget('breakdown_category')
+                              ? 'mt-6 border-t border-border pt-5'
+                              : ''
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <Lightbulb
+                              className="mt-0.5 size-4 shrink-0 text-primary"
+                              aria-hidden="true"
+                            />
+                            <div className="text-xs leading-relaxed">
+                              <p className="font-semibold text-foreground">Top recommendation</p>
+                              <p className="mt-0.5 text-muted-foreground">
+                                {recommendations[0].title}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onChangeTab('compliance')}
+                            className="cursor-pointer shrink-0 text-xs font-semibold text-primary hover:underline underline-offset-4 whitespace-nowrap"
+                          >
+                            View all
+                          </button>
+                        </div>
+                      )}
+                    </section>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'calculator' && (
+            <PlasticCalculator
+              key={`${activeCompany.id}-${activeCompany.currency}-${activeCompany.eprRatePerKg}`}
+              currency={activeCompany.currency}
+              defaultEprRate={activeCompany.eprRatePerKg}
+              onSendToTracker={onAddBulkEntries}
+            />
+          )}
+
+          {activeTab === 'data' && (
+            <DataIntake
+              entries={entries}
+              onAddEntry={onAddEntry}
+              onUpdateEntry={onUpdateEntry}
+              onAddBulkEntries={onAddBulkEntries}
+              onDeleteEntry={onDeleteEntry}
+            />
+          )}
+
+          {activeTab === 'compliance' && (
+            <ComplianceAndActions
+              compliance={compliance}
+              recommendations={recommendations}
+              onUpdateStatus={onUpdateComplianceStatus}
+              onAddCompliance={onAddComplianceItem}
+              onDeleteCompliance={onDeleteComplianceItem}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Company Customizer Modal */}
+      {customizerMode && (
+        <CompanyCustomizer
+          mode={customizerMode}
+          company={activeCompany}
+          canDelete={companies.length > 1}
+          saving={savingCompany}
+          onClose={() => setCustomizerMode(null)}
+          onSave={async (data, options) => {
+            if (customizerMode === 'create') {
+              await onCreateCompany(data, options);
+            } else {
+              await onUpdateCompany(data);
+            }
+          }}
+          onDelete={customizerMode === 'edit' ? onDeleteCompany : undefined}
+        />
+      )}
+    </main>
+  );
+}
