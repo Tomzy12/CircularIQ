@@ -6,6 +6,8 @@ import {
   Calculator,
   ClipboardList,
   Download,
+  FileDown,
+  Leaf,
   Lightbulb,
   LogIn,
   Plus,
@@ -28,12 +30,15 @@ import {
   type PlasticEntry,
   type Recommendation,
 } from '@/src/lib/circulariq';
+import type { EsgSocialProfile } from '@/src/lib/esg';
 import { CompanyCustomizer } from './circulariq/company-customizer';
 import { ComplianceAndActions } from './circulariq/compliance-and-actions';
 import { DataIntake } from './circulariq/data-intake';
+import { EsgSnapshot } from './circulariq/esg-snapshot';
+import { PdfReportModal } from './circulariq/pdf-report-modal';
 import { PlasticCalculator } from './circulariq/plastic-calculator';
 
-export type DashboardTab = 'overview' | 'calculator' | 'data' | 'compliance';
+export type DashboardTab = 'overview' | 'calculator' | 'data' | 'compliance' | 'esg';
 
 interface DashboardPageProps {
   user: User | null;
@@ -63,6 +68,9 @@ interface DashboardPageProps {
   onUpdateComplianceStatus: (id: string, status: ComplianceStatus) => void;
   onAddComplianceItem: (item: Omit<ComplianceItem, 'id'>) => void;
   onDeleteComplianceItem: (id: string) => void;
+  esgSocial: EsgSocialProfile;
+  savingEsg: boolean;
+  onSaveEsgSocial: (profile: EsgSocialProfile) => Promise<void>;
   onResetDemoData: () => void;
 }
 
@@ -91,11 +99,15 @@ export function DashboardPage({
   onUpdateComplianceStatus,
   onAddComplianceItem,
   onDeleteComplianceItem,
+  esgSocial,
+  savingEsg,
+  onSaveEsgSocial,
   onResetDemoData,
 }: DashboardPageProps) {
   const [hoveredMonthIdx, setHoveredMonthIdx] = useState<number | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [customizerMode, setCustomizerMode] = useState<'edit' | 'create' | null>(null);
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
 
   const palette = ACCENT_PALETTES[activeCompany.accentColor] ?? ACCENT_PALETTES.forest;
   const themedStyle = {
@@ -265,10 +277,19 @@ export function DashboardPage({
             type="button"
             onClick={handleExportAudit}
             disabled={entries.length === 0}
-            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground whitespace-nowrap transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Download className="size-3.5" aria-hidden="true" />
             Export CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPdfModalOpen(true)}
+            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground whitespace-nowrap transition-colors hover:bg-primary-hover"
+          >
+            <FileDown className="size-3.5" aria-hidden="true" />
+            PDF report
           </button>
         </div>
       </div>
@@ -337,6 +358,21 @@ export function DashboardPage({
         >
           <ShieldCheck className="size-4" aria-hidden="true" />
           Compliance &amp; Actions ({recommendations.length})
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'esg'}
+          onClick={() => onChangeTab('esg')}
+          className={`cursor-pointer inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+            activeTab === 'esg'
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+          }`}
+        >
+          <Leaf className="size-4" aria-hidden="true" />
+          ESG Snapshot
         </button>
       </div>
 
@@ -828,14 +864,43 @@ export function DashboardPage({
 
           {activeTab === 'compliance' && (
             <ComplianceAndActions
+              company={activeCompany}
+              metrics={metrics}
               compliance={compliance}
               recommendations={recommendations}
               onUpdateStatus={onUpdateComplianceStatus}
               onAddCompliance={onAddComplianceItem}
               onDeleteCompliance={onDeleteComplianceItem}
+              onOpenPdfModal={() => setPdfModalOpen(true)}
+            />
+          )}
+          {activeTab === 'esg' && (
+            <EsgSnapshot
+              company={activeCompany}
+              entries={entries}
+              metrics={metrics}
+              compliance={compliance}
+              social={esgSocial}
+              savingSocial={savingEsg}
+              onSaveSocial={onSaveEsgSocial}
+              onOpenPdfModal={() => setPdfModalOpen(true)}
             />
           )}
         </div>
+      )}
+
+      {/* Branded PDF Report Builder Modal */}
+      {pdfModalOpen && (
+        <PdfReportModal
+          company={activeCompany}
+          entries={entries}
+          metrics={metrics}
+          compliance={compliance}
+          recommendations={recommendations}
+          esgSocial={esgSocial}
+          defaultPreparedBy={user?.displayName ?? ''}
+          onClose={() => setPdfModalOpen(false)}
+        />
       )}
 
       {/* Company Customizer Modal */}

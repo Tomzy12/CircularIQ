@@ -16,12 +16,19 @@ import {
   deleteComplianceFromFirestore,
   deleteEntryFromFirestore,
   loadCompanyRecords,
+  loadEsgSocialFromFirestore,
   loadUserCompanies,
+  saveEsgSocialToFirestore,
   updateCompanyWorkspace,
   updateComplianceStatusInFirestore,
   updateEntryInFirestore,
   type CompanyProfile,
 } from '@/src/lib/company';
+import {
+  DEFAULT_ESG_SOCIAL_DEMO,
+  EMPTY_ESG_SOCIAL,
+  type EsgSocialProfile,
+} from '@/src/lib/esg';
 import {
   SEED_COMPLIANCE,
   calculateMetrics,
@@ -36,6 +43,27 @@ import { auth, signInWithGoogle, signOutUser, testFirestoreConnection } from '@/
 const LOCAL_COMPANIES_KEY = 'circulariq_local_companies_v1';
 const LOCAL_ACTIVE_ID_KEY = 'circulariq_local_active_id_v1';
 const LOCAL_DATA_PREFIX = 'circulariq_local_data_v1_';
+const LOCAL_ESG_PREFIX = 'circulariq_local_esg_v1_';
+
+function readLocalEsg(companyId: string): EsgSocialProfile {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ESG_PREFIX + companyId);
+    if (raw) {
+      return JSON.parse(raw) as EsgSocialProfile;
+    }
+  } catch {
+    // Fallback
+  }
+  return companyId === DEFAULT_DEMO_COMPANY.id ? DEFAULT_ESG_SOCIAL_DEMO : EMPTY_ESG_SOCIAL;
+}
+
+function saveLocalEsg(companyId: string, profile: EsgSocialProfile) {
+  try {
+    window.localStorage.setItem(LOCAL_ESG_PREFIX + companyId, JSON.stringify(profile));
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 function readRouteFromHash(): AppRoute {
   if (typeof window === 'undefined') return 'landing';
@@ -127,6 +155,12 @@ function CircularIQApp() {
   );
   const [loadingData, setLoadingData] = useState(false);
   const [savingCompany, setSavingCompany] = useState(false);
+  const [esgSocial, setEsgSocial] = useState<EsgSocialProfile>(() =>
+    typeof window !== 'undefined'
+      ? readLocalEsg(DEFAULT_DEMO_COMPANY.id)
+      : DEFAULT_ESG_SOCIAL_DEMO,
+  );
+  const [savingEsg, setSavingEsg] = useState(false);
 
   const activeCompany = useMemo(
     () => companies.find((c) => c.id === activeCompanyId) ?? companies[0] ?? DEFAULT_DEMO_COMPANY,
@@ -174,6 +208,8 @@ function CircularIQApp() {
           const recs = await loadCompanyRecords(nextUser.uid, cloudCompanies[0].id);
           setEntries(recs.entries);
           setCompliance(recs.compliance);
+          const social = await loadEsgSocialFromFirestore(cloudCompanies[0].id);
+          setEsgSocial(social ?? DEFAULT_ESG_SOCIAL_DEMO);
         } catch (err) {
           console.error('Failed to load cloud workspaces:', err);
           setAuthError('Could not load your cloud workspaces. Please try again.');
@@ -188,6 +224,7 @@ function CircularIQApp() {
         const recs = readLocalRecords(firstId);
         setEntries(recs.entries);
         setCompliance(recs.compliance);
+        setEsgSocial(readLocalEsg(firstId));
       }
     });
     return unsubscribe;
@@ -300,9 +337,13 @@ function CircularIQApp() {
       if (user) {
         setLoadingData(true);
         try {
-          const recs = await loadCompanyRecords(user.uid, companyId);
+          const [recs, social] = await Promise.all([
+            loadCompanyRecords(user.uid, companyId),
+            loadEsgSocialFromFirestore(companyId),
+          ]);
           setEntries(recs.entries);
           setCompliance(recs.compliance);
+          setEsgSocial(social ?? EMPTY_ESG_SOCIAL);
         } finally {
           setLoadingData(false);
         }
@@ -310,6 +351,7 @@ function CircularIQApp() {
         const recs = readLocalRecords(companyId);
         setEntries(recs.entries);
         setCompliance(recs.compliance);
+        setEsgSocial(readLocalEsg(companyId));
       }
     },
     [user],
@@ -333,6 +375,10 @@ function CircularIQApp() {
           const recs = await loadCompanyRecords(user.uid, created.id);
           setEntries(recs.entries);
           setCompliance(recs.compliance);
+          const initialSocial = options?.seedSampleData
+            ? DEFAULT_ESG_SOCIAL_DEMO
+            : EMPTY_ESG_SOCIAL;
+          setEsgSocial(initialSocial);
         } else {
           const clean = clampCompanyPayload(data);
           const newCo: CompanyProfile = {
@@ -342,11 +388,16 @@ function CircularIQApp() {
           };
           const seededEntries = options?.seedSampleData ? createSeedEntries() : [];
           const seededCompliance = options?.seedSampleData ? SEED_COMPLIANCE : [];
+          const initialSocial = options?.seedSampleData
+            ? DEFAULT_ESG_SOCIAL_DEMO
+            : EMPTY_ESG_SOCIAL;
           saveLocalRecords(newCo.id, seededEntries, seededCompliance);
+          saveLocalEsg(newCo.id, initialSocial);
           setCompanies((prev) => [...prev, newCo]);
           setActiveCompanyId(newCo.id);
           setEntries(seededEntries);
           setCompliance(seededCompliance);
+          setEsgSocial(initialSocial);
         }
       } finally {
         setSavingCompany(false);
@@ -491,9 +542,28 @@ function CircularIQApp() {
     [user, activeCompany.id],
   );
 
+  const handleSaveEsgSocial = useCallback(
+    async (profile: EsgSocialProfile) => {
+      setSavingEsg(true);
+      try {
+        if (user) {
+          const saved = await saveEsgSocialToFirestore(activeCompany.id, profile);
+          setEsgSocial(saved);
+        } else {
+          setEsgSocial(profile);
+          saveLocalEsg(activeCompany.id, profile);
+        }
+      } finally {
+        setSavingEsg(false);
+      }
+    },
+    [user, activeCompany.id],
+  );
+
   const resetDemoData = useCallback(() => {
     setEntries(createSeedEntries());
     setCompliance(SEED_COMPLIANCE);
+    setEsgSocial(DEFAULT_ESG_SOCIAL_DEMO);
   }, []);
 
   const metrics = useMemo(() => calculateMetrics(entries, compliance), [entries, compliance]);
@@ -561,6 +631,9 @@ function CircularIQApp() {
             onUpdateComplianceStatus={updateComplianceStatus}
             onAddComplianceItem={addComplianceItem}
             onDeleteComplianceItem={deleteComplianceItem}
+            esgSocial={esgSocial}
+            savingEsg={savingEsg}
+            onSaveEsgSocial={handleSaveEsgSocial}
             onResetDemoData={resetDemoData}
           />
         )}

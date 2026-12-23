@@ -1,7 +1,9 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -10,7 +12,6 @@ import {
   updateDoc,
   where,
   writeBatch,
-  deleteField,
 } from 'firebase/firestore';
 
 import {
@@ -20,6 +21,7 @@ import {
   type ComplianceStatus,
   type PlasticEntry,
 } from './circulariq';
+import { EMPTY_ESG_SOCIAL, type EsgSocialProfile } from './esg';
 import { OperationType, auth, db, handleFirestoreError } from './firebase';
 
 export const INDUSTRIES = [
@@ -558,3 +560,79 @@ export async function deleteComplianceFromFirestore(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function loadEsgSocialFromFirestore(
+  companyId: string,
+): Promise<EsgSocialProfile | null> {
+  const docRef = doc(db, 'companies', companyId, 'esg', 'profile');
+  const path = `companies/${companyId}/esg/profile`;
+  try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      collectorPartners: Number(data.collectorPartners ?? 0),
+      workersSupported: Number(data.workersSupported ?? 0),
+      recoveredTonnes: Number(data.recoveredTonnes ?? 0),
+      safeWorkVerified: Boolean(data.safeWorkVerified),
+      communityDrives: Number(data.communityDrives ?? 0),
+      socialNotes: typeof data.socialNotes === 'string' ? data.socialNotes : undefined,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveEsgSocialToFirestore(
+  companyId: string,
+  profile: EsgSocialProfile,
+): Promise<EsgSocialProfile> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Not signed in');
+  const docRef = doc(db, 'companies', companyId, 'esg', 'profile');
+  const path = `companies/${companyId}/esg/profile`;
+
+  const clean: EsgSocialProfile = {
+    collectorPartners: Math.min(10000, Math.max(0, Math.round(Number(profile.collectorPartners) || 0))),
+    workersSupported: Math.min(1000000, Math.max(0, Math.round(Number(profile.workersSupported) || 0))),
+    recoveredTonnes: Math.min(10000000, Math.max(0, Number(profile.recoveredTonnes) || 0)),
+    safeWorkVerified: Boolean(profile.safeWorkVerified),
+    communityDrives: Math.min(10000, Math.max(0, Math.round(Number(profile.communityDrives) || 0))),
+    socialNotes: profile.socialNotes?.trim().slice(0, 300) || undefined,
+  };
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      const updatePayload: Record<string, unknown> = {
+        collectorPartners: clean.collectorPartners,
+        workersSupported: clean.workersSupported,
+        recoveredTonnes: clean.recoveredTonnes,
+        safeWorkVerified: clean.safeWorkVerified,
+        communityDrives: clean.communityDrives,
+        socialNotes: clean.socialNotes ? clean.socialNotes : deleteField(),
+        updatedAt: serverTimestamp(),
+      };
+      await updateDoc(docRef, updatePayload);
+    } else {
+      const createPayload: Record<string, unknown> = {
+        ownerId: uid,
+        companyId,
+        collectorPartners: clean.collectorPartners,
+        workersSupported: clean.workersSupported,
+        recoveredTonnes: clean.recoveredTonnes,
+        safeWorkVerified: clean.safeWorkVerified,
+        communityDrives: clean.communityDrives,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (clean.socialNotes) createPayload.socialNotes = clean.socialNotes;
+      await setDoc(docRef, createPayload);
+    }
+    return clean;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export { EMPTY_ESG_SOCIAL };

@@ -209,6 +209,42 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "EsgSocialProfile": {
+      "title": "EsgSocialProfile",
+      "description": "Packaging-linked social impact metrics (collector partnerships, livelihoods, safety verification) for a company workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "collectorPartners": { "type": "number" },
+        "workersSupported": { "type": "number" },
+        "recoveredTonnes": { "type": "number" },
+        "safeWorkVerified": { "type": "boolean" },
+        "communityDrives": { "type": "number" },
+        "socialNotes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "companyId",
+        "collectorPartners",
+        "workersSupported",
+        "recoveredTonnes",
+        "safeWorkVerified",
+        "communityDrives",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -223,6 +259,10 @@
     "/companies/{companyId}/compliance/{itemId}": {
       "schema": { "$ref": "#/entities/ComplianceItem" },
       "description": "EPR and sustainability compliance obligations scoped to a company workspace."
+    },
+    "/companies/{companyId}/esg/{docId}": {
+      "schema": { "$ref": "#/entities/EsgSocialProfile" },
+      "description": "Packaging-linked social impact record for ESG snapshot reporting."
     }
   }
 }
