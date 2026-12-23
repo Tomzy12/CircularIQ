@@ -31,6 +31,8 @@ interface PlasticCalculatorProps {
   defaultEprRate?: number;
   subsidiaries?: Subsidiary[];
   defaultSubsidiaryId?: string;
+  assignedSubsidiaryId?: string | null;
+  canSendToTracker?: boolean;
   onSendToTracker: (entries: Array<Omit<PlasticEntry, 'id'>>) => void;
 }
 
@@ -46,16 +48,21 @@ export function PlasticCalculator({
   defaultEprRate = 5,
   subsidiaries = [],
   defaultSubsidiaryId = '',
+  assignedSubsidiaryId = null,
+  canSendToTracker = true,
   onSendToTracker,
 }: PlasticCalculatorProps) {
   const [items, setItems] = useState<CalculatorLineItem[]>(createInitialItems);
   const [eprRateKes, setEprRateKes] = useState(defaultEprRate);
   const [targetMonth, setTargetMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const fallbackSubId =
-    defaultSubsidiaryId && subsidiaries.some((s) => s.id === defaultSubsidiaryId)
-      ? defaultSubsidiaryId
-      : subsidiaries.find((s) => s.isHeadquarters)?.id ?? subsidiaries[0]?.id ?? '';
+    assignedSubsidiaryId && subsidiaries.some((s) => s.id === assignedSubsidiaryId)
+      ? assignedSubsidiaryId
+      : defaultSubsidiaryId && subsidiaries.some((s) => s.id === defaultSubsidiaryId)
+        ? defaultSubsidiaryId
+        : subsidiaries.find((s) => s.isHeadquarters)?.id ?? subsidiaries[0]?.id ?? '';
   const [selectedSubId, setSelectedSubId] = useState<string>(fallbackSubId);
+  const effectiveSubId = assignedSubsidiaryId || selectedSubId || fallbackSubId;
 
   // What-if reduction simulator controls
   const [lightweightPct, setLightweightPct] = useState(10);
@@ -129,6 +136,7 @@ export function PlasticCalculator({
   }
 
   function handleSendToTracker(useSimulation: boolean) {
+    if (!canSendToTracker) return;
     const newEntries = buildEntriesFromCalculator(
       items,
       targetMonth,
@@ -138,8 +146,8 @@ export function PlasticCalculator({
     );
     if (newEntries.length === 0) return;
     const effectiveSub =
-      selectedSubId && subsidiaries.some((s) => s.id === selectedSubId)
-        ? subsidiaries.find((s) => s.id === selectedSubId)
+      effectiveSubId && subsidiaries.some((s) => s.id === effectiveSubId)
+        ? subsidiaries.find((s) => s.id === effectiveSubId)
         : undefined;
     const taggedEntries = effectiveSub
       ? newEntries.map((entry) => ({ ...entry, subsidiaryId: effectiveSub.id }))
@@ -568,38 +576,48 @@ export function PlasticCalculator({
               <label className="block text-xs font-medium text-muted-foreground">
                 Target subsidiary / branch
                 <select
-                  value={selectedSubId || fallbackSubId}
+                  value={effectiveSubId}
                   onChange={(e) => setSelectedSubId(e.target.value)}
-                  className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground"
+                  disabled={Boolean(assignedSubsidiaryId) || !canSendToTracker}
+                  className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-70"
                 >
-                  {subsidiaries.map((sub) => (
-                    <option key={sub.id} value={sub.id}>
-                      {sub.name} — {sub.town}
-                    </option>
-                  ))}
+                  {subsidiaries
+                    .filter((sub) => !assignedSubsidiaryId || sub.id === assignedSubsidiaryId)
+                    .map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {sub.name} — {sub.town}
+                      </option>
+                    ))}
                 </select>
               </label>
             )}
 
-            <div className="mt-4 space-y-2.5">
-              <button
-                type="button"
-                disabled={items.length === 0 || summary.monthlyKg <= 0}
-                onClick={() => handleSendToTracker(false)}
-                className="cursor-pointer inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Add baseline to tracker
-                <ArrowRight className="size-4" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                disabled={items.length === 0 || summary.monthlyKg <= 0}
-                onClick={() => handleSendToTracker(true)}
-                className="cursor-pointer inline-flex h-10 w-full items-center justify-center rounded-lg border border-border bg-background px-4 text-xs font-semibold text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Add simulated scenario (-{lightweightPct}% / +{extraRecycledPts} pts PCR)
-              </button>
-            </div>
+            {canSendToTracker ? (
+              <div className="mt-4 space-y-2.5">
+                <button
+                  type="button"
+                  disabled={items.length === 0 || summary.monthlyKg <= 0}
+                  onClick={() => handleSendToTracker(false)}
+                  className="cursor-pointer inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Add baseline to tracker
+                  <ArrowRight className="size-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  disabled={items.length === 0 || summary.monthlyKg <= 0}
+                  onClick={() => handleSendToTracker(true)}
+                  className="cursor-pointer inline-flex h-10 w-full items-center justify-center rounded-lg border border-border bg-background px-4 text-xs font-semibold text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Add simulated scenario (-{lightweightPct}% / +{extraRecycledPts} pts PCR)
+                </button>
+              </div>
+            ) : (
+              <p className="mt-4 rounded-lg border border-border bg-background/70 px-3 py-2.5 text-xs text-muted-foreground">
+                Read-only Viewer access — you can model scenarios here, but an Owner, Admin, or
+                Contributor must log entries to the tracker.
+              </p>
+            )}
 
             {sendFeedback && (
               <p

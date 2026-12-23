@@ -24,6 +24,7 @@ interface EsgSnapshotProps {
   compliance: ComplianceItem[];
   social: EsgSocialProfile;
   savingSocial: boolean;
+  canEdit?: boolean;
   onSaveSocial: (profile: EsgSocialProfile) => Promise<void>;
   onOpenPdfModal: () => void;
 }
@@ -48,6 +49,7 @@ export function EsgSnapshot({
   compliance,
   social,
   savingSocial,
+  canEdit = true,
   onSaveSocial,
   onOpenPdfModal,
 }: EsgSnapshotProps) {
@@ -308,6 +310,13 @@ export function EsgSnapshot({
       {/* Sub-tab 2: Expanded E, S, and G Data Capture Form */}
       {subTab === 'capture' && (
         <form onSubmit={handleSubmit} className="space-y-6">
+          {!canEdit && (
+            <div className="rounded-xl border border-border bg-secondary/50 px-5 py-3.5 text-sm text-secondary-foreground">
+              <span className="font-semibold">Read-only viewer access.</span> You can review all
+              ESG disclosures and framework mappings, while Contributors and Admins edit values.
+            </div>
+          )}
+          <fieldset disabled={!canEdit} className="space-y-6">
           {/* E — Environmental Operational Inputs */}
           <section className="rounded-2xl border border-border bg-card p-6">
             <div className="flex items-center justify-between gap-3">
@@ -729,27 +738,30 @@ export function EsgSnapshot({
               </label>
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
-              <button
-                type="submit"
-                disabled={savingSocial}
-                className="cursor-pointer inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-60"
-              >
-                <Save className="size-4" aria-hidden="true" />
-                {savingSocial ? 'Saving...' : 'Save ESG profile'}
-              </button>
-
-              {savedNotice && (
-                <p
-                  role="status"
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-primary"
+            {canEdit && (
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
+                <button
+                  type="submit"
+                  disabled={savingSocial}
+                  className="cursor-pointer inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-60"
                 >
-                  <Check className="size-4" aria-hidden="true" />
-                  {savedNotice}
-                </p>
-              )}
-            </div>
+                  <Save className="size-4" aria-hidden="true" />
+                  {savingSocial ? 'Saving...' : 'Save ESG profile'}
+                </button>
+
+                {savedNotice && (
+                  <p
+                    role="status"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-primary"
+                  >
+                    <Check className="size-4" aria-hidden="true" />
+                    {savedNotice}
+                  </p>
+                )}
+              </div>
+            )}
           </section>
+          </fieldset>
         </form>
       )}
 

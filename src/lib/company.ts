@@ -24,6 +24,14 @@ import {
   type Subsidiary,
 } from './circulariq';
 import { EMPTY_ESG_SOCIAL, type EsgSocialProfile } from './esg';
+import {
+  buildFullOwnerAccess,
+  buildMemberAccess,
+  loadUserMemberships,
+  normalizeEmail,
+  type CompanyAccess,
+  type CompanyRole,
+} from './access';
 import { OperationType, auth, db, handleFirestoreError } from './firebase';
 
 export const INDUSTRIES = [
@@ -185,28 +193,95 @@ export async function loadUserCompanies(uid: string): Promise<CompanyProfile[]> 
   try {
     const q = query(collection(db, path), where('ownerId', '==', uid), limit(25));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        ownerId: String(data.ownerId ?? uid),
-        name: String(data.name ?? 'Company'),
-        industry: (data.industry as CompanyIndustry) ?? 'Other',
-        country: String(data.country ?? 'Kenya'),
-        currency: (data.currency as CurrencyCode) ?? 'KES',
-        eprRatePerKg: Number(data.eprRatePerKg ?? 5),
-        targetRecycledPct: Number(data.targetRecycledPct ?? 30),
-        monthlyTargetKg: Number(data.monthlyTargetKg ?? 20000),
-        accentColor: (data.accentColor as AccentColorKey) ?? 'forest',
-        visibleWidgets:
-          Array.isArray(data.visibleWidgets) && data.visibleWidgets.length > 0
-            ? (data.visibleWidgets as WidgetId[])
-            : [...DEFAULT_WIDGETS],
-      };
-    });
+    return snap.docs.map((d) => mapCompanyDoc(d.id, d.data(), uid));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+function mapCompanyDoc(
+  id: string,
+  data: Record<string, unknown>,
+  fallbackOwnerId: string,
+): CompanyProfile {
+  return {
+    id,
+    ownerId: String(data.ownerId ?? fallbackOwnerId),
+    name: String(data.name ?? 'Company'),
+    industry: (data.industry as CompanyIndustry) ?? 'Other',
+    country: String(data.country ?? 'Kenya'),
+    currency: (data.currency as CurrencyCode) ?? 'KES',
+    eprRatePerKg: Number(data.eprRatePerKg ?? 5),
+    targetRecycledPct: Number(data.targetRecycledPct ?? 30),
+    monthlyTargetKg: Number(data.monthlyTargetKg ?? 20000),
+    accentColor: (data.accentColor as AccentColorKey) ?? 'forest',
+    visibleWidgets:
+      Array.isArray(data.visibleWidgets) && data.visibleWidgets.length > 0
+        ? (data.visibleWidgets as WidgetId[])
+        : [...DEFAULT_WIDGETS],
+  };
+}
+
+export async function loadAccessibleCompanies(
+  uid: string,
+  emailRaw: string | null | undefined,
+): Promise<{
+  companies: CompanyProfile[];
+  accessByCompanyId: Record<string, CompanyAccess>;
+}> {
+  const owned = await loadUserCompanies(uid);
+  const byId = new Map<string, CompanyProfile>();
+  const accessByCompanyId: Record<string, CompanyAccess> = {};
+
+  for (const co of owned) {
+    byId.set(co.id, co);
+    accessByCompanyId[co.id] = buildFullOwnerAccess();
+  }
+
+  const email = emailRaw ? normalizeEmail(emailRaw) : '';
+  if (email) {
+    let pointers: Awaited<ReturnType<typeof loadUserMemberships>> = [];
+    try {
+      pointers = await loadUserMemberships(email);
+    } catch {
+      // Non-fatal: still return owned workspaces if membership lookup fails
+      pointers = [];
+    }
+
+    await Promise.all(
+      pointers
+        .filter((ptr) => !byId.has(ptr.companyId))
+        .map(async (ptr) => {
+          try {
+            const [companySnap, memberSnap] = await Promise.all([
+              getDoc(doc(db, 'companies', ptr.companyId)),
+              getDoc(doc(db, 'companies', ptr.companyId, 'members', email)),
+            ]);
+            if (!companySnap.exists() || !memberSnap.exists()) return;
+            const company = mapCompanyDoc(companySnap.id, companySnap.data(), '');
+            const mData = memberSnap.data();
+            const rawRole = String(mData.role ?? ptr.role);
+            const role: CompanyRole =
+              rawRole === 'admin' || rawRole === 'contributor' || rawRole === 'viewer'
+                ? rawRole
+                : 'viewer';
+            const subId =
+              typeof mData.subsidiaryId === 'string' && mData.subsidiaryId
+                ? mData.subsidiaryId
+                : undefined;
+            byId.set(company.id, company);
+            accessByCompanyId[company.id] = buildMemberAccess(role, subId);
+          } catch {
+            // Skip revoked or deleted company pointers cleanly
+          }
+        }),
+    );
+  }
+
+  return {
+    companies: Array.from(byId.values()),
+    accessByCompanyId,
+  };
 }
 
 export async function createCompanyWorkspace(
@@ -263,6 +338,8 @@ export async function createCompanyWorkspace(
         };
         if (entry.notes) payload.notes = entry.notes.slice(0, 300);
         if (entry.subsidiaryId) payload.subsidiaryId = sanitizeId(entry.subsidiaryId);
+        const submitter = auth.currentUser?.email ? normalizeEmail(auth.currentUser.email).slice(0, 128) : '';
+        if (submitter) payload.submittedBy = submitter;
         batch.set(ref, payload);
       });
 
@@ -323,7 +400,11 @@ export async function deleteCompanyWorkspace(companyId: string): Promise<void> {
   }
 }
 
-export async function loadCompanyRecords(uid: string, companyId: string): Promise<{
+export async function loadCompanyRecords(
+  _uid: string,
+  companyId: string,
+  assignedSubsidiaryId?: string,
+): Promise<{
   entries: PlasticEntry[];
   compliance: ComplianceItem[];
 }> {
@@ -331,14 +412,21 @@ export async function loadCompanyRecords(uid: string, companyId: string): Promis
   const compliancePath = `companies/${companyId}/compliance`;
 
   try {
-    const entriesQuery = query(
-      collection(db, entriesPath),
-      where('ownerId', '==', uid),
-      limit(200),
-    );
+    const entriesQuery = assignedSubsidiaryId
+      ? query(
+          collection(db, entriesPath),
+          where('companyId', '==', companyId),
+          where('subsidiaryId', '==', assignedSubsidiaryId),
+          limit(200),
+        )
+      : query(
+          collection(db, entriesPath),
+          where('companyId', '==', companyId),
+          limit(200),
+        );
     const compQuery = query(
       collection(db, compliancePath),
-      where('ownerId', '==', uid),
+      where('companyId', '==', companyId),
       limit(100),
     );
 
@@ -358,6 +446,7 @@ export async function loadCompanyRecords(uid: string, companyId: string): Promis
         recycledPct: Number(data.recycledPct),
         notes: typeof data.notes === 'string' ? data.notes : undefined,
         subsidiaryId: typeof data.subsidiaryId === 'string' ? data.subsidiaryId : undefined,
+        submittedBy: typeof data.submittedBy === 'string' ? data.submittedBy : undefined,
       };
     });
 
@@ -394,6 +483,7 @@ export async function addEntryToFirestore(
   const notes = entry.notes?.trim().slice(0, 300);
   const subId = entry.subsidiaryId ? sanitizeId(entry.subsidiaryId) : '';
 
+  const submitter = auth.currentUser?.email ? normalizeEmail(auth.currentUser.email).slice(0, 128) : undefined;
   const payload: Record<string, unknown> = {
     ownerId: uid,
     companyId,
@@ -407,6 +497,7 @@ export async function addEntryToFirestore(
   };
   if (notes) payload.notes = notes;
   if (subId) payload.subsidiaryId = subId;
+  if (submitter) payload.submittedBy = submitter;
 
   try {
     await setDoc(doc(db, 'companies', companyId, 'entries', entryId), payload);
@@ -419,6 +510,7 @@ export async function addEntryToFirestore(
       recycledPct,
       notes: notes || undefined,
       subsidiaryId: subId || undefined,
+      submittedBy: submitter,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -445,6 +537,7 @@ export async function addBulkEntriesToFirestore(
       const notes = entry.notes?.trim().slice(0, 300);
       const subId = entry.subsidiaryId ? sanitizeId(entry.subsidiaryId) : '';
 
+      const submitter = auth.currentUser?.email ? normalizeEmail(auth.currentUser.email).slice(0, 128) : undefined;
       const payload: Record<string, unknown> = {
         ownerId: uid,
         companyId,
@@ -458,6 +551,7 @@ export async function addBulkEntriesToFirestore(
       };
       if (notes) payload.notes = notes;
       if (subId) payload.subsidiaryId = subId;
+      if (submitter) payload.submittedBy = submitter;
       batch.set(doc(db, 'companies', companyId, 'entries', entryId), payload);
       created.push({
         id: entryId,
@@ -468,6 +562,7 @@ export async function addBulkEntriesToFirestore(
         recycledPct,
         notes: notes || undefined,
         subsidiaryId: subId || undefined,
+        submittedBy: submitter,
       });
     });
     try {
@@ -501,6 +596,10 @@ export async function updateEntryInFirestore(
   if ('subsidiaryId' in patch) {
     const cleanSub = patch.subsidiaryId ? sanitizeId(patch.subsidiaryId) : '';
     payload.subsidiaryId = cleanSub ? cleanSub : deleteField();
+  }
+  const submitter = auth.currentUser?.email ? normalizeEmail(auth.currentUser.email).slice(0, 128) : '';
+  if (submitter) {
+    payload.submittedBy = submitter;
   }
   try {
     await updateDoc(doc(db, 'companies', companyId, 'entries', entryId), payload);
@@ -742,12 +841,12 @@ export async function saveEsgSocialToFirestore(
 }
 
 export async function loadSubsidiariesFromFirestore(
-  uid: string,
+  _uid: string,
   companyId: string,
 ): Promise<Subsidiary[]> {
   const path = `companies/${companyId}/subsidiaries`;
   try {
-    const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
+    const q = query(collection(db, path), where('companyId', '==', companyId), limit(50));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => {

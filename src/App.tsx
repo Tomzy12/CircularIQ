@@ -6,6 +6,10 @@ import { ErrorBoundary } from '@/src/components/error-boundary';
 import { LandingPage } from '@/src/components/landing-page';
 import { SiteFooter, SiteHeader, type AppRoute } from '@/src/components/site-chrome';
 import {
+  buildFullOwnerAccess,
+  type CompanyAccess,
+} from '@/src/lib/access';
+import {
   DEFAULT_DEMO_COMPANY,
   addBulkEntriesToFirestore,
   addComplianceToFirestore,
@@ -17,10 +21,10 @@ import {
   deleteComplianceFromFirestore,
   deleteEntryFromFirestore,
   deleteSubsidiaryFromFirestore,
+  loadAccessibleCompanies,
   loadCompanyRecords,
   loadEsgSocialFromFirestore,
   loadSubsidiariesFromFirestore,
-  loadUserCompanies,
   saveEsgSocialToFirestore,
   updateCompanyWorkspace,
   updateComplianceStatusInFirestore,
@@ -171,6 +175,7 @@ function CircularIQApp() {
   const [companies, setCompanies] = useState<CompanyProfile[]>(() =>
     typeof window !== 'undefined' ? readLocalCompanies() : [DEFAULT_DEMO_COMPANY],
   );
+  const [accessByCompanyId, setAccessByCompanyId] = useState<Record<string, CompanyAccess>>({});
   const [activeCompanyId, setActiveCompanyId] = useState<string>(() => {
     if (typeof window === 'undefined') return DEFAULT_DEMO_COMPANY.id;
     return window.localStorage.getItem(LOCAL_ACTIVE_ID_KEY) ?? DEFAULT_DEMO_COMPANY.id;
@@ -204,6 +209,11 @@ function CircularIQApp() {
     [companies, activeCompanyId],
   );
 
+  const activeAccess: CompanyAccess = useMemo(() => {
+    if (!user) return buildFullOwnerAccess();
+    return accessByCompanyId[activeCompany.id] ?? buildFullOwnerAccess();
+  }, [user, accessByCompanyId, activeCompany.id]);
+
   // Test Firestore connection on mount
   useEffect(() => {
     testFirestoreConnection();
@@ -219,7 +229,10 @@ function CircularIQApp() {
         setAuthError(null);
         setLoadingData(true);
         try {
-          let cloudCompanies = await loadUserCompanies(nextUser.uid);
+          const loaded = await loadAccessibleCompanies(nextUser.uid, nextUser.email);
+          let cloudCompanies = loaded.companies;
+          const accessMap: Record<string, CompanyAccess> = { ...loaded.accessByCompanyId };
+
           if (cloudCompanies.length === 0) {
             // Auto-provision first customizable workspace with starter sample data for new users
             const first = await createCompanyWorkspace(
@@ -240,14 +253,22 @@ function CircularIQApp() {
               true,
             );
             cloudCompanies = [first];
+            accessMap[first.id] = buildFullOwnerAccess();
           }
+          const initialCo = cloudCompanies[0];
+          const initialAccess = accessMap[initialCo.id] ?? buildFullOwnerAccess();
           setCompanies(cloudCompanies);
-          setActiveCompanyId(cloudCompanies[0].id);
-          setActiveSubsidiaryId('ALL');
+          setAccessByCompanyId(accessMap);
+          setActiveCompanyId(initialCo.id);
+          setActiveSubsidiaryId(initialAccess.assignedSubsidiaryId ?? 'ALL');
           const [recs, social, subs] = await Promise.all([
-            loadCompanyRecords(nextUser.uid, cloudCompanies[0].id),
-            loadEsgSocialFromFirestore(cloudCompanies[0].id),
-            loadSubsidiariesFromFirestore(nextUser.uid, cloudCompanies[0].id),
+            loadCompanyRecords(
+              nextUser.uid,
+              initialCo.id,
+              initialAccess.assignedSubsidiaryId,
+            ),
+            loadEsgSocialFromFirestore(initialCo.id),
+            loadSubsidiariesFromFirestore(nextUser.uid, initialCo.id),
           ]);
           setEntries(recs.entries);
           setCompliance(recs.compliance);
@@ -262,6 +283,7 @@ function CircularIQApp() {
       } else {
         const localCos = readLocalCompanies();
         setCompanies(localCos);
+        setAccessByCompanyId({});
         const firstId = localCos[0].id;
         setActiveCompanyId(firstId);
         setActiveSubsidiaryId('ALL');
@@ -384,13 +406,16 @@ function CircularIQApp() {
   // Company Workspace actions
   const handleSelectCompany = useCallback(
     async (companyId: string) => {
+      const nextAccess = user
+        ? accessByCompanyId[companyId] ?? buildFullOwnerAccess()
+        : buildFullOwnerAccess();
       setActiveCompanyId(companyId);
-      setActiveSubsidiaryId('ALL');
+      setActiveSubsidiaryId(nextAccess.assignedSubsidiaryId ?? 'ALL');
       if (user) {
         setLoadingData(true);
         try {
           const [recs, social, subs] = await Promise.all([
-            loadCompanyRecords(user.uid, companyId),
+            loadCompanyRecords(user.uid, companyId, nextAccess.assignedSubsidiaryId),
             loadEsgSocialFromFirestore(companyId),
             loadSubsidiariesFromFirestore(user.uid, companyId),
           ]);
@@ -409,7 +434,7 @@ function CircularIQApp() {
         setSubsidiaries(readLocalSubsidiaries(companyId));
       }
     },
-    [user],
+    [user, accessByCompanyId],
   );
 
   const handleCreateCompany = useCallback(
@@ -426,6 +451,10 @@ function CircularIQApp() {
             Boolean(options?.seedSampleData),
           );
           setCompanies((prev) => [...prev, created]);
+          setAccessByCompanyId((prev) => ({
+            ...prev,
+            [created.id]: buildFullOwnerAccess(),
+          }));
           setActiveCompanyId(created.id);
           setActiveSubsidiaryId('ALL');
           const [recs, subs] = await Promise.all([
@@ -502,29 +531,33 @@ function CircularIQApp() {
         await deleteCompanyWorkspace(removedId);
       }
       setCompanies(remaining);
-      setActiveCompanyId(remaining[0].id);
-      setActiveSubsidiaryId('ALL');
+      const nextCoId = remaining[0].id;
+      const nextAccess = user
+        ? accessByCompanyId[nextCoId] ?? buildFullOwnerAccess()
+        : buildFullOwnerAccess();
+      setActiveCompanyId(nextCoId);
+      setActiveSubsidiaryId(nextAccess.assignedSubsidiaryId ?? 'ALL');
       if (user) {
         const [recs, social, subs] = await Promise.all([
-          loadCompanyRecords(user.uid, remaining[0].id),
-          loadEsgSocialFromFirestore(remaining[0].id),
-          loadSubsidiariesFromFirestore(user.uid, remaining[0].id),
+          loadCompanyRecords(user.uid, nextCoId, nextAccess.assignedSubsidiaryId),
+          loadEsgSocialFromFirestore(nextCoId),
+          loadSubsidiariesFromFirestore(user.uid, nextCoId),
         ]);
         setEntries(recs.entries);
         setCompliance(recs.compliance);
         setEsgSocial(social ?? EMPTY_ESG_SOCIAL);
         setSubsidiaries(subs);
       } else {
-        const recs = readLocalRecords(remaining[0].id);
+        const recs = readLocalRecords(nextCoId);
         setEntries(recs.entries);
         setCompliance(recs.compliance);
-        setEsgSocial(readLocalEsg(remaining[0].id));
-        setSubsidiaries(readLocalSubsidiaries(remaining[0].id));
+        setEsgSocial(readLocalEsg(nextCoId));
+        setSubsidiaries(readLocalSubsidiaries(nextCoId));
       }
     } finally {
       setSavingCompany(false);
     }
-  }, [companies, activeCompany.id, user]);
+  }, [companies, activeCompany.id, user, accessByCompanyId]);
 
   // Entry CRUD
   const addEntry = useCallback(
@@ -779,6 +812,7 @@ function CircularIQApp() {
             onSignIn={handleSignIn}
             companies={companies}
             activeCompany={activeCompany}
+            activeAccess={activeAccess}
             loadingData={loadingData}
             savingCompany={savingCompany}
             onSelectCompany={handleSelectCompany}

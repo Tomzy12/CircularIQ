@@ -33,6 +33,9 @@ interface DataIntakeProps {
   entries: PlasticEntry[];
   subsidiaries: Subsidiary[];
   activeSubsidiaryId: string; // 'ALL' or subId
+  canEdit?: boolean;
+  canManageBranches?: boolean;
+  assignedSubsidiaryId?: string;
   onOpenManageBranches: () => void;
   onAddEntry: (entry: Omit<PlasticEntry, 'id'>) => void;
   onUpdateEntry: (id: string, patch: Partial<Omit<PlasticEntry, 'id'>>) => void;
@@ -46,6 +49,9 @@ export function DataIntake({
   entries,
   subsidiaries,
   activeSubsidiaryId,
+  canEdit = true,
+  canManageBranches = true,
+  assignedSubsidiaryId,
   onOpenManageBranches,
   onAddEntry,
   onUpdateEntry,
@@ -97,14 +103,19 @@ export function DataIntake({
   const [editRecycled, setEditRecycled] = useState('');
   const [editNotes, setEditNotes] = useState('');
 
-  const effectiveManualSubId =
-    selectedSubId && subsidiaries.some((s) => s.id === selectedSubId)
+  const effectiveManualSubId = assignedSubsidiaryId
+    ? assignedSubsidiaryId
+    : selectedSubId && subsidiaries.some((s) => s.id === selectedSubId)
       ? selectedSubId
       : initialBranchId;
-  const effectiveCsvSubId =
-    csvDefaultSubId && subsidiaries.some((s) => s.id === csvDefaultSubId)
+  const effectiveCsvSubId = assignedSubsidiaryId
+    ? assignedSubsidiaryId
+    : csvDefaultSubId && subsidiaries.some((s) => s.id === csvDefaultSubId)
       ? csvDefaultSubId
       : initialBranchId;
+  const assignedSubObj = assignedSubsidiaryId
+    ? getSubsidiaryById(assignedSubsidiaryId, subsidiaries)
+    : undefined;
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -279,6 +290,15 @@ export function DataIntake({
 
   return (
     <div className="space-y-8">
+      {!canEdit && (
+        <div className="rounded-xl border border-border bg-secondary/50 px-5 py-3.5 text-sm text-secondary-foreground">
+          <span className="font-semibold">Read-only viewer access.</span> You can search, filter,
+          and export recorded entries. Contact a Company Admin if you need permission to log or
+          upload data.
+        </div>
+      )}
+
+      {canEdit && (
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Manual Entry Form */}
         <section className="rounded-2xl border border-border bg-card p-6">
@@ -322,19 +342,22 @@ export function DataIntake({
             <label className="block text-sm sm:col-span-2">
               <div className="flex items-center justify-between">
                 <span className="font-medium text-foreground">Subsidiary / branch</span>
-                <button
-                  type="button"
-                  onClick={onOpenManageBranches}
-                  className="cursor-pointer text-[11px] font-semibold text-primary hover:underline underline-offset-4"
-                >
-                  Manage branches
-                </button>
+                {canManageBranches && !assignedSubsidiaryId && (
+                  <button
+                    type="button"
+                    onClick={onOpenManageBranches}
+                    className="cursor-pointer text-[11px] font-semibold text-primary hover:underline underline-offset-4"
+                  >
+                    Manage branches
+                  </button>
+                )}
               </div>
               {subsidiaries.length > 0 ? (
                 <select
+                  disabled={Boolean(assignedSubsidiaryId)}
                   value={effectiveManualSubId}
                   onChange={(e) => setSelectedSubId(e.target.value)}
-                  className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground"
+                  className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground disabled:opacity-70"
                 >
                   {subsidiaries.map((sub) => (
                     <option key={sub.id} value={sub.id}>
@@ -346,6 +369,11 @@ export function DataIntake({
                 <p className="mt-1.5 rounded-lg border border-dashed border-border bg-background px-3 py-2 text-xs text-muted-foreground">
                   No branches configured yet. Entries will be logged at parent company level.
                 </p>
+              )}
+              {assignedSubObj && (
+                <span className="mt-1 block text-[11px] text-muted-foreground">
+                  Your account is assigned to {assignedSubObj.name} ({assignedSubObj.town}).
+                </span>
               )}
             </label>
 
@@ -462,6 +490,7 @@ export function DataIntake({
               <label className="mt-5 block text-xs font-medium text-muted-foreground">
                 Default branch (for rows without a subsidiary / town column)
                 <select
+                  disabled={Boolean(assignedSubsidiaryId)}
                   value={effectiveCsvSubId}
                   onChange={(e) => {
                     const nextSubId = e.target.value;
@@ -470,7 +499,7 @@ export function DataIntake({
                       runWorkbookParse(workbook, selectedSheet, nextSubId, matchSheetToBranch);
                     }
                   }}
-                  className="mt-1.5 h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground"
+                  className="mt-1.5 h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground disabled:opacity-70"
                 >
                   {subsidiaries.map((sub) => (
                     <option key={sub.id} value={sub.id}>
@@ -527,7 +556,7 @@ export function DataIntake({
                   </select>
                 </label>
 
-                {subsidiaries.length > 0 && (
+                {subsidiaries.length > 0 && !assignedSubsidiaryId && (
                   <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
                     <input
                       type="checkbox"
@@ -629,6 +658,7 @@ export function DataIntake({
           </p>
         </section>
       </div>
+      )}
 
       {/* Ledger Table */}
       <section className="rounded-2xl border border-border bg-card p-6">
@@ -750,8 +780,8 @@ export function DataIntake({
                       Recycled {sortKey === 'recycledPct' ? (sortDir === 'desc' ? '↓' : '↑') : ''}
                     </button>
                   </th>
-                  <th className="py-3 pr-4">Notes</th>
-                  <th className="py-3 text-right">Actions</th>
+                  <th className="py-3 pr-4">Notes &amp; Audit</th>
+                  {canEdit && <th className="py-3 text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/70">
@@ -812,7 +842,7 @@ export function DataIntake({
                           `${entry.recycledPct}%`
                         )}
                       </td>
-                      <td className="py-2.5 pr-4 max-w-[220px] truncate text-xs text-muted-foreground">
+                      <td className="py-2.5 pr-4 max-w-[240px] text-xs text-muted-foreground">
                         {isEditing ? (
                           <input
                             type="text"
@@ -822,50 +852,59 @@ export function DataIntake({
                             className="h-8 w-full rounded border border-primary bg-background px-2 text-xs text-foreground"
                           />
                         ) : (
-                          entry.notes ?? '—'
-                        )}
-                      </td>
-                      <td className="py-2.5 text-right whitespace-nowrap">
-                        {isEditing ? (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => saveEdit(entry.id)}
-                              aria-label="Save changes"
-                              className="cursor-pointer inline-flex h-8 w-8 items-center justify-center rounded text-primary hover:bg-secondary"
-                            >
-                              <Check className="size-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingId(null)}
-                              aria-label="Cancel editing"
-                              className="cursor-pointer inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground hover:bg-muted"
-                            >
-                              <X className="size-4" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => beginEdit(entry)}
-                              aria-label={`Edit ${entry.material} entry from ${entry.month}`}
-                              className="cursor-pointer inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                            >
-                              <Pencil className="size-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteEntry(entry.id)}
-                              aria-label={`Delete ${entry.material} entry from ${entry.month}`}
-                              className="cursor-pointer inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive-surface hover:text-destructive"
-                            >
-                              <Trash2 className="size-3.5" />
-                            </button>
+                          <div>
+                            <span className="block truncate">{entry.notes ?? '—'}</span>
+                            {entry.submittedBy && (
+                              <span className="block truncate font-mono text-[10px] text-muted-foreground/80">
+                                by {entry.submittedBy}
+                              </span>
+                            )}
                           </div>
                         )}
                       </td>
+                      {canEdit && (
+                        <td className="py-2.5 text-right whitespace-nowrap">
+                          {isEditing ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => saveEdit(entry.id)}
+                                aria-label="Save changes"
+                                className="cursor-pointer inline-flex h-8 w-8 items-center justify-center rounded text-primary hover:bg-secondary"
+                              >
+                                <Check className="size-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingId(null)}
+                                aria-label="Cancel editing"
+                                className="cursor-pointer inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground hover:bg-muted"
+                              >
+                                <X className="size-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => beginEdit(entry)}
+                                aria-label={`Edit ${entry.material} entry from ${entry.month}`}
+                                className="cursor-pointer inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                              >
+                                <Pencil className="size-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteEntry(entry.id)}
+                                aria-label={`Delete ${entry.material} entry from ${entry.month}`}
+                                className="cursor-pointer inline-flex h-8 w-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive-surface hover:text-destructive"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

@@ -21,17 +21,69 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && 'email' in request.auth.token
+        && request.auth.token.email is string;
+    }
+
+    function myEmail() {
+      return request.auth.token.email.lower();
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmailId(id) {
+      return id is string
+        && id.size() >= 3
+        && id.size() <= 128
+        && id.matches('^[a-z0-9._+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isValidRole(val) {
+      return val in ['admin', 'contributor', 'viewer'];
+    }
+
     function isCompanyOwner(companyId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/companies/$(companyId))
         && get(/databases/$(database)/documents/companies/$(companyId)).data.ownerId == request.auth.uid;
+    }
+
+    function hasMemberDoc(companyId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/companies/$(companyId)/members/$(myEmail()));
+    }
+
+    function myMemberData(companyId) {
+      return get(/databases/$(database)/documents/companies/$(companyId)/members/$(myEmail())).data;
+    }
+
+    function isCompanyAdmin(companyId) {
+      return isCompanyOwner(companyId)
+        || (hasMemberDoc(companyId) && myMemberData(companyId).role == 'admin');
+    }
+
+    function isCompanyContributor(companyId) {
+      return isCompanyOwner(companyId)
+        || (hasMemberDoc(companyId) && myMemberData(companyId).role in ['admin', 'contributor']);
+    }
+
+    function isCompanyMember(companyId) {
+      return isCompanyOwner(companyId) || hasMemberDoc(companyId);
+    }
+
+    // Branch-level scoping check for entries: admins and unscoped members access all branches;
+    // branch-scoped contributors/viewers may only read/write entries matching their assigned subsidiaryId.
+    function entryBranchAllowed(companyId, data) {
+      return isCompanyOwner(companyId)
+        || (hasMemberDoc(companyId) && (
+          myMemberData(companyId).role == 'admin'
+          || !('subsidiaryId' in myMemberData(companyId))
+          || ('subsidiaryId' in data && data.subsidiaryId == myMemberData(companyId).subsidiaryId)
+        ));
     }
 
     // Domain validation helpers (strict allowlists & size bounds)
@@ -77,7 +129,6 @@ service cloud.firestore {
     function isValidCompany(data) {
       return data.ownerId is string
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.industry is string && isValidIndustry(data.industry)
         && data.country is string && data.country.size() >= 1 && data.country.size() <= 60
@@ -112,7 +163,6 @@ service cloud.firestore {
     function isValidEntry(data, companyId) {
       return data.ownerId is string
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.companyId is string
         && data.companyId == companyId
         && data.month is string && data.month.size() == 7 && data.month.matches('^\\d{4}-\\d{2}$')
@@ -124,6 +174,7 @@ service cloud.firestore {
         && data.recycledPct >= 0 && data.recycledPct <= 100
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
         && (!('subsidiaryId' in data) || (data.subsidiaryId is string && isValidId(data.subsidiaryId)))
+        && (!('submittedBy' in data) || (data.submittedBy is string && data.submittedBy.size() <= 128))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -135,7 +186,6 @@ service cloud.firestore {
     function isValidCompliance(data, companyId) {
       return data.ownerId is string
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.companyId is string
         && data.companyId == companyId
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
@@ -163,7 +213,6 @@ service cloud.firestore {
     function isValidEsgProfile(data, companyId) {
       return data.ownerId is string
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.companyId is string
         && data.companyId == companyId
         && (data.collectorPartners is int || data.collectorPartners is float)
@@ -197,7 +246,6 @@ service cloud.firestore {
     function isValidSubsidiary(data, companyId) {
       return data.ownerId is string
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.companyId is string
         && data.companyId == companyId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
@@ -209,9 +257,88 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMember(data, companyId, emailId) {
+      return data.companyId is string
+        && data.companyId == companyId
+        && data.email is string
+        && isValidEmailId(data.email)
+        && data.email == emailId
+        && data.role is string
+        && isValidRole(data.role)
+        && data.invitedBy is string
+        && data.invitedBy.size() >= 3
+        && data.invitedBy.size() <= 128
+        && (!('subsidiaryId' in data) || (data.subsidiaryId is string && isValidId(data.subsidiaryId)))
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserMembership(data, emailId, companyId) {
+      return data.companyId is string
+        && data.companyId == companyId
+        && data.companyName is string
+        && data.companyName.size() >= 1
+        && data.companyName.size() <= 80
+        && data.email is string
+        && isValidEmailId(data.email)
+        && data.email == emailId
+        && data.role is string
+        && isValidRole(data.role)
+        && (!('subsidiaryId' in data) || (data.subsidiaryId is string && isValidId(data.subsidiaryId)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Personal membership discovery index (zero collectionGroup index needed)
+    match /users/{emailId}/memberships/{companyId} {
+      allow get: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && isValidId(companyId)
+        && (emailId == myEmail() || isCompanyAdmin(companyId));
+
+      allow list: if isVerifiedUser()
+        && emailId == myEmail()
+        && existing().email == myEmail();
+
+      allow create: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && isValidId(companyId)
+        && incoming().keys().hasAll([
+          'companyId', 'companyName', 'email', 'role', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'companyId', 'companyName', 'email', 'role', 'subsidiaryId', 'createdAt', 'updatedAt'
+        ])
+        && isValidUserMembership(incoming(), emailId, companyId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isCompanyAdmin(companyId);
+
+      allow update: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && isValidId(companyId)
+        && isValidUserMembership(incoming(), emailId, companyId)
+        && incoming().companyId == existing().companyId
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isCompanyAdmin(companyId)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'role', 'subsidiaryId', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidEmailId(emailId)
+        && isValidId(companyId)
+        && isCompanyAdmin(companyId);
+    }
+
     // Company Workspaces
     match /companies/{companyId} {
-      allow get: if isSignedIn() && isValidId(companyId) && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn()
+        && isValidId(companyId)
+        && (existing().ownerId == request.auth.uid || hasMemberDoc(companyId));
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
 
       allow create: if isVerifiedUser()
@@ -226,6 +353,7 @@ service cloud.firestore {
           'eprRatePerKg', 'targetRecycledPct', 'monthlyTargetKg',
           'accentColor', 'visibleWidgets', 'createdAt', 'updatedAt'
         ])
+        && incoming().ownerId == request.auth.uid
         && isValidCompany(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -233,33 +361,78 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(companyId)
         && isValidCompany(incoming())
-        && existing().ownerId == request.auth.uid
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'industry', 'country', 'currency',
-            'eprRatePerKg', 'targetRecycledPct', 'monthlyTargetKg',
-            'accentColor', 'visibleWidgets', 'updatedAt'
-          ])
-        );
+        && isCompanyAdmin(companyId)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'industry', 'country', 'currency',
+          'eprRatePerKg', 'targetRecycledPct', 'monthlyTargetKg',
+          'accentColor', 'visibleWidgets', 'updatedAt'
+        ]);
 
       allow delete: if isVerifiedUser()
         && isValidId(companyId)
         && existing().ownerId == request.auth.uid;
+
+      // Team Members & Role-Based Access subcollection
+      match /members/{memberId} {
+        allow get: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidEmailId(memberId)
+          && (memberId == myEmail() || isCompanyAdmin(companyId));
+
+        allow list: if isVerifiedUser()
+          && existing().companyId == companyId
+          && isCompanyAdmin(companyId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidEmailId(memberId)
+          && incoming().keys().hasAll([
+            'companyId', 'email', 'role', 'invitedBy', 'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'companyId', 'email', 'role', 'subsidiaryId', 'displayName',
+            'invitedBy', 'createdAt', 'updatedAt'
+          ])
+          && incoming().invitedBy == myEmail()
+          && isValidMember(incoming(), companyId, memberId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isCompanyAdmin(companyId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidEmailId(memberId)
+          && isValidMember(incoming(), companyId, memberId)
+          && incoming().companyId == existing().companyId
+          && incoming().email == existing().email
+          && incoming().invitedBy == existing().invitedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isCompanyAdmin(companyId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'subsidiaryId', 'displayName', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(companyId)
+          && isValidEmailId(memberId)
+          && isCompanyAdmin(companyId);
+      }
 
       // Plastic & Packaging Entries subcollection
       match /entries/{entryId} {
         allow get: if isSignedIn()
           && isValidId(companyId)
           && isValidId(entryId)
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && entryBranchAllowed(companyId, existing());
 
         allow list: if isSignedIn()
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && entryBranchAllowed(companyId, existing());
 
         allow create: if isVerifiedUser()
           && isValidId(companyId)
@@ -270,34 +443,38 @@ service cloud.firestore {
           ])
           && incoming().keys().hasOnly([
             'ownerId', 'companyId', 'month', 'material', 'category',
-            'weightKg', 'recycledPct', 'notes', 'subsidiaryId', 'createdAt', 'updatedAt'
+            'weightKg', 'recycledPct', 'notes', 'subsidiaryId', 'submittedBy',
+            'createdAt', 'updatedAt'
           ])
+          && incoming().ownerId == request.auth.uid
           && isValidEntry(incoming(), companyId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isCompanyOwner(companyId);
+          && isCompanyContributor(companyId)
+          && entryBranchAllowed(companyId, incoming());
 
         allow update: if isVerifiedUser()
           && isValidId(companyId)
           && isValidId(entryId)
           && isValidEntry(incoming(), companyId)
-          && existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
           && incoming().companyId == existing().companyId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isCompanyOwner(companyId)
-          && (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'month', 'material', 'category', 'weightKg', 'recycledPct', 'notes', 'subsidiaryId', 'updatedAt'
-            ])
-          );
+          && isCompanyContributor(companyId)
+          && entryBranchAllowed(companyId, existing())
+          && entryBranchAllowed(companyId, incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'month', 'material', 'category', 'weightKg', 'recycledPct',
+            'notes', 'subsidiaryId', 'submittedBy', 'updatedAt'
+          ]);
 
         allow delete: if isVerifiedUser()
           && isValidId(companyId)
           && isValidId(entryId)
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && isCompanyContributor(companyId)
+          && entryBranchAllowed(companyId, existing());
       }
 
       // EPR & Sustainability Compliance subcollection
@@ -305,12 +482,12 @@ service cloud.firestore {
         allow get: if isSignedIn()
           && isValidId(companyId)
           && isValidId(itemId)
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && isCompanyMember(companyId);
 
         allow list: if isSignedIn()
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && isCompanyMember(companyId);
 
         allow create: if isVerifiedUser()
           && isValidId(companyId)
@@ -323,21 +500,21 @@ service cloud.firestore {
             'ownerId', 'companyId', 'title', 'framework',
             'status', 'owner', 'dueDate', 'notes', 'createdAt', 'updatedAt'
           ])
+          && incoming().ownerId == request.auth.uid
           && isValidCompliance(incoming(), companyId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isCompanyOwner(companyId);
+          && isCompanyContributor(companyId);
 
         allow update: if isVerifiedUser()
           && isValidId(companyId)
           && isValidId(itemId)
           && isValidCompliance(incoming(), companyId)
-          && existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
           && incoming().companyId == existing().companyId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isCompanyOwner(companyId)
+          && isCompanyContributor(companyId)
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly([
@@ -348,21 +525,21 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(companyId)
           && isValidId(itemId)
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && isCompanyContributor(companyId);
       }
 
-      // Packaging-linked ESG Social Impact subcollection
+      // ESG Indicators Profile subcollection
       match /esg/{docId} {
         allow get: if isSignedIn()
           && isValidId(companyId)
           && isValidId(docId)
-          && isCompanyOwner(companyId)
-          && (resource == null || existing().ownerId == request.auth.uid);
+          && isCompanyMember(companyId)
+          && (resource == null || existing().companyId == companyId);
 
         allow list: if isSignedIn()
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && isCompanyMember(companyId);
 
         allow create: if isVerifiedUser()
           && isValidId(companyId)
@@ -380,21 +557,21 @@ service cloud.firestore {
             'boardDiversityPct', 'antiCorruptionPolicy', 'esgTrainingPct', 'executiveEsgIncentives',
             'createdAt', 'updatedAt'
           ])
+          && incoming().ownerId == request.auth.uid
           && isValidEsgProfile(incoming(), companyId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isCompanyOwner(companyId);
+          && isCompanyContributor(companyId);
 
         allow update: if isVerifiedUser()
           && isValidId(companyId)
           && isValidId(docId)
           && isValidEsgProfile(incoming(), companyId)
-          && existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
           && incoming().companyId == existing().companyId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isCompanyOwner(companyId)
+          && isCompanyContributor(companyId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'collectorPartners', 'workersSupported', 'recoveredTonnes',
             'safeWorkVerified', 'communityDrives', 'socialNotes',
@@ -408,8 +585,8 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(companyId)
           && isValidId(docId)
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && isCompanyAdmin(companyId);
       }
 
       // Company Subsidiaries / Town Branches subcollection
@@ -417,12 +594,12 @@ service cloud.firestore {
         allow get: if isSignedIn()
           && isValidId(companyId)
           && isValidId(subId)
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && isCompanyMember(companyId);
 
         allow list: if isSignedIn()
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && isCompanyMember(companyId);
 
         allow create: if isVerifiedUser()
           && isValidId(companyId)
@@ -435,21 +612,21 @@ service cloud.firestore {
             'ownerId', 'companyId', 'name', 'town', 'isHeadquarters',
             'monthlyTargetKg', 'createdAt', 'updatedAt'
           ])
+          && incoming().ownerId == request.auth.uid
           && isValidSubsidiary(incoming(), companyId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isCompanyOwner(companyId);
+          && isCompanyAdmin(companyId);
 
         allow update: if isVerifiedUser()
           && isValidId(companyId)
           && isValidId(subId)
           && isValidSubsidiary(incoming(), companyId)
-          && existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
           && incoming().companyId == existing().companyId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isCompanyOwner(companyId)
+          && isCompanyAdmin(companyId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'town', 'isHeadquarters', 'monthlyTargetKg', 'updatedAt'
           ]);
@@ -457,8 +634,8 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(companyId)
           && isValidId(subId)
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && existing().companyId == companyId
+          && isCompanyAdmin(companyId);
       }
     }
   }

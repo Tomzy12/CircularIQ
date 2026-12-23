@@ -31,6 +31,7 @@ interface ComplianceAndActionsProps {
   metrics: DashboardMetrics;
   compliance: ComplianceItem[];
   recommendations: Recommendation[];
+  canEdit?: boolean;
   onUpdateStatus: (id: string, status: ComplianceStatus) => void;
   onAddCompliance: (item: Omit<ComplianceItem, 'id'>) => void;
   onDeleteCompliance: (id: string) => void;
@@ -56,6 +57,7 @@ export function ComplianceAndActions({
   metrics,
   compliance,
   recommendations,
+  canEdit = true,
   onUpdateStatus,
   onAddCompliance,
   onDeleteCompliance,
@@ -307,7 +309,7 @@ export function ComplianceAndActions({
                         ))}
                       </div>
 
-                      {current !== 'met' && (
+                      {canEdit && current !== 'met' && (
                         <button
                           type="button"
                           disabled={alreadyPushed}
@@ -428,25 +430,28 @@ export function ComplianceAndActions({
 
                         <div className="flex items-center gap-2 shrink-0">
                           <select
+                            disabled={!canEdit}
                             aria-label={`Update status for ${item.title}`}
                             value={item.status}
                             onChange={(e) =>
                               onUpdateStatus(item.id, e.target.value as ComplianceStatus)
                             }
-                            className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground"
+                            className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground disabled:opacity-70"
                           >
                             <option value="met">Met</option>
                             <option value="partly_met">Partly met</option>
                             <option value="open">Open</option>
                           </select>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteCompliance(item.id)}
-                            aria-label={`Delete ${item.title}`}
-                            className="cursor-pointer inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive-surface hover:text-destructive"
-                          >
-                            <Trash2 className="size-4" />
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteCompliance(item.id)}
+                              aria-label={`Delete ${item.title}`}
+                              className="cursor-pointer inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive-surface hover:text-destructive"
+                            >
+                              <Trash2 className="size-4" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </li>
@@ -457,6 +462,7 @@ export function ComplianceAndActions({
           </section>
 
           {/* Add Requirement Form */}
+          {canEdit && (
           <form onSubmit={handleAddRequirement} className="rounded-2xl border border-border bg-card p-6">
             <h3 className="font-display text-lg font-bold text-foreground">
               Add regulatory or buyer requirement
@@ -527,6 +533,7 @@ export function ComplianceAndActions({
               )}
             </div>
           </form>
+          )}
         </div>
 
         {/* Recommendations Engine Column */}

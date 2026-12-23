@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Target,
+  Users,
 } from 'lucide-react';
 
 import {
@@ -33,6 +34,7 @@ import {
   type Recommendation,
   type Subsidiary,
 } from '@/src/lib/circulariq';
+import type { CompanyAccess } from '@/src/lib/access';
 import type { EsgSocialProfile } from '@/src/lib/esg';
 import { CompanyCustomizer } from './circulariq/company-customizer';
 import { ComplianceAndActions } from './circulariq/compliance-and-actions';
@@ -41,6 +43,7 @@ import { EsgSnapshot } from './circulariq/esg-snapshot';
 import { PdfReportModal } from './circulariq/pdf-report-modal';
 import { PlasticCalculator } from './circulariq/plastic-calculator';
 import { SubsidiariesManager } from './circulariq/subsidiaries-manager';
+import { TeamAccessModal } from './circulariq/team-access-modal';
 
 export type DashboardTab = 'overview' | 'calculator' | 'data' | 'compliance' | 'esg';
 
@@ -50,6 +53,7 @@ interface DashboardPageProps {
   onSignIn: () => void;
   companies: CompanyProfile[];
   activeCompany: CompanyProfile;
+  activeAccess: CompanyAccess;
   loadingData: boolean;
   savingCompany: boolean;
   onSelectCompany: (companyId: string) => void;
@@ -92,6 +96,7 @@ export function DashboardPage({
   onSignIn,
   companies,
   activeCompany,
+  activeAccess,
   loadingData,
   savingCompany,
   onSelectCompany,
@@ -130,6 +135,7 @@ export function DashboardPage({
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [pdfScopeId, setPdfScopeId] = useState<string>('ALL');
   const [branchesModalOpen, setBranchesModalOpen] = useState(false);
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
 
   const activeSubsidiary =
     activeSubsidiaryId !== 'ALL'
@@ -247,6 +253,19 @@ export function DashboardPage({
                 <span aria-hidden="true">·</span> Consolidated ({subsidiaries.length} branches)
               </>
             ) : null}
+            {user && !activeAccess.isOwner && (
+              <>
+                {' '}
+                <span aria-hidden="true">·</span>{' '}
+                <span className="font-semibold text-foreground">
+                  {activeAccess.role === 'admin'
+                    ? 'Admin'
+                    : activeAccess.role === 'contributor'
+                      ? 'Contributor'
+                      : 'Viewer (read-only)'}
+                </span>
+              </>
+            )}
           </p>
           <h1 className="mt-1 font-display text-3xl font-extrabold tracking-tight text-foreground sm:text-4xl">
             {activeCompany.name}
@@ -289,7 +308,14 @@ export function DashboardPage({
             </label>
             <select
               id="subsidiary-switcher"
-              value={activeSubsidiary ? activeSubsidiary.id : 'ALL'}
+              disabled={Boolean(activeAccess.assignedSubsidiaryId)}
+              value={
+                activeAccess.assignedSubsidiaryId
+                  ? activeAccess.assignedSubsidiaryId
+                  : activeSubsidiary
+                    ? activeSubsidiary.id
+                    : 'ALL'
+              }
               onChange={(e) => {
                 if (e.target.value === '__manage__') {
                   setBranchesModalOpen(true);
@@ -297,39 +323,54 @@ export function DashboardPage({
                   onSelectSubsidiary(e.target.value);
                 }
               }}
-              className="max-w-[190px] cursor-pointer bg-transparent text-xs font-semibold text-foreground focus:outline-none"
+              className="max-w-[190px] cursor-pointer bg-transparent text-xs font-semibold text-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
             >
-              <option value="ALL">
-                {subsidiaries.length > 0
-                  ? `All branches (${subsidiaries.length})`
-                  : 'All branches'}
-              </option>
+              {!activeAccess.assignedSubsidiaryId && (
+                <option value="ALL">
+                  {subsidiaries.length > 0
+                    ? `All branches (${subsidiaries.length})`
+                    : 'All branches'}
+                </option>
+              )}
               {subsidiaries.map((sub) => (
                 <option key={sub.id} value={sub.id}>
                   {sub.name} — {sub.town}
                 </option>
               ))}
-              <option value="__manage__">+ Manage branches</option>
+              {activeAccess.canManageBranches && (
+                <option value="__manage__">+ Manage branches</option>
+              )}
             </select>
           </div>
 
           <button
             type="button"
+            onClick={() => setTeamModalOpen(true)}
+            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground whitespace-nowrap shrink-0 transition-colors hover:bg-muted"
+          >
+            <Users className="size-3.5 text-primary" aria-hidden="true" />
+            Team
+          </button>
+
+          <button
+            type="button"
             onClick={() => setCustomizerMode('create')}
-            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted"
+            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground whitespace-nowrap shrink-0 transition-colors hover:bg-muted"
           >
             <Plus className="size-3.5 text-primary" aria-hidden="true" />
             New company
           </button>
 
-          <button
-            type="button"
-            onClick={() => setCustomizerMode('edit')}
-            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted"
-          >
-            <SlidersHorizontal className="size-3.5 text-primary" aria-hidden="true" />
-            Customize
-          </button>
+          {activeAccess.canManageCompany && (
+            <button
+              type="button"
+              onClick={() => setCustomizerMode('edit')}
+              className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground whitespace-nowrap shrink-0 transition-colors hover:bg-muted"
+            >
+              <SlidersHorizontal className="size-3.5 text-primary" aria-hidden="true" />
+              Customize
+            </button>
+          )}
 
           {!user && (
             confirmReset ? (
@@ -579,13 +620,15 @@ export function DashboardPage({
                             Company sustainability targets
                           </h2>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setCustomizerMode('edit')}
-                          className="cursor-pointer text-xs font-semibold text-primary hover:underline underline-offset-4"
-                        >
-                          Edit targets
-                        </button>
+                        {activeAccess.canManageCompany && (
+                          <button
+                            type="button"
+                            onClick={() => setCustomizerMode('edit')}
+                            className="cursor-pointer text-xs font-semibold text-primary hover:underline underline-offset-4"
+                          >
+                            Edit targets
+                          </button>
+                        )}
                       </div>
 
                       <div className="mt-5 grid gap-5 sm:grid-cols-2">
@@ -688,13 +731,15 @@ export function DashboardPage({
                         or export any town separately.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setBranchesModalOpen(true)}
-                      className="cursor-pointer inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3.5 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted"
-                    >
-                      Manage branches
-                    </button>
+                    {activeAccess.canManageBranches && (
+                      <button
+                        type="button"
+                        onClick={() => setBranchesModalOpen(true)}
+                        className="cursor-pointer inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3.5 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted"
+                      >
+                        Manage branches
+                      </button>
+                    )}
                   </div>
 
                   <div className="mt-5 overflow-x-auto">
@@ -1075,11 +1120,13 @@ export function DashboardPage({
 
           {activeTab === 'calculator' && (
             <PlasticCalculator
-              key={`${activeCompany.id}-${activeCompany.currency}-${activeCompany.eprRatePerKg}-${activeSubsidiaryId}`}
+              key={`${activeCompany.id}-${activeCompany.currency}-${activeCompany.eprRatePerKg}-${activeSubsidiaryId}-${activeAccess.assignedSubsidiaryId ?? 'all'}-${activeAccess.canEditData}`}
               currency={activeCompany.currency}
               defaultEprRate={activeCompany.eprRatePerKg}
               subsidiaries={subsidiaries}
               defaultSubsidiaryId={activeSubsidiary ? activeSubsidiary.id : ''}
+              assignedSubsidiaryId={activeAccess.assignedSubsidiaryId}
+              canSendToTracker={activeAccess.canEditData}
               onSendToTracker={onAddBulkEntries}
             />
           )}
@@ -1089,6 +1136,9 @@ export function DashboardPage({
               entries={entries}
               subsidiaries={subsidiaries}
               activeSubsidiaryId={activeSubsidiary ? activeSubsidiary.id : 'ALL'}
+              canEdit={activeAccess.canEditData}
+              canManageBranches={activeAccess.canManageBranches}
+              assignedSubsidiaryId={activeAccess.assignedSubsidiaryId}
               onOpenManageBranches={() => setBranchesModalOpen(true)}
               onAddEntry={onAddEntry}
               onUpdateEntry={onUpdateEntry}
@@ -1103,6 +1153,7 @@ export function DashboardPage({
               metrics={metrics}
               compliance={compliance}
               recommendations={recommendations}
+              canEdit={activeAccess.canEditCompliance}
               onUpdateStatus={onUpdateComplianceStatus}
               onAddCompliance={onAddComplianceItem}
               onDeleteCompliance={onDeleteComplianceItem}
@@ -1117,6 +1168,7 @@ export function DashboardPage({
               compliance={compliance}
               social={esgSocial}
               savingSocial={savingEsg}
+              canEdit={activeAccess.canEditEsg}
               onSaveSocial={onSaveEsgSocial}
               onOpenPdfModal={() => openPdfReport(activeSubsidiary ? activeSubsidiary.id : 'ALL')}
             />
@@ -1152,12 +1204,25 @@ export function DashboardPage({
         />
       )}
 
+      {/* Team & Role-Based Access Modal */}
+      {teamModalOpen && (
+        <TeamAccessModal
+          company={activeCompany}
+          subsidiaries={subsidiaries}
+          access={activeAccess}
+          isSignedIn={Boolean(user)}
+          currentUserEmail={user?.email}
+          onSignIn={onSignIn}
+          onClose={() => setTeamModalOpen(false)}
+        />
+      )}
+
       {/* Company Customizer Modal */}
       {customizerMode && (
         <CompanyCustomizer
           mode={customizerMode}
           company={activeCompany}
-          canDelete={companies.length > 1}
+          canDelete={activeAccess.isOwner && companies.length > 1}
           saving={savingCompany}
           onClose={() => setCustomizerMode(null)}
           onSave={async (data, options) => {
@@ -1167,7 +1232,7 @@ export function DashboardPage({
               await onUpdateCompany(data);
             }
           }}
-          onDelete={customizerMode === 'edit' ? onDeleteCompany : undefined}
+          onDelete={customizerMode === 'edit' && activeAccess.isOwner ? onDeleteCompany : undefined}
         />
       )}
     </main>

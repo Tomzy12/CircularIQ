@@ -131,6 +131,11 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "submittedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Verified email of the team member who logged or updated this record."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -297,6 +302,93 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CompanyMember": {
+      "title": "CompanyMember",
+      "description": "Authorized team member role and optional branch restriction for a company workspace.",
+      "type": "object",
+      "properties": {
+        "companyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "description": "Lowercase verified Google email address of the member."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "contributor", "viewer"]
+        },
+        "subsidiaryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional branch/town ID limiting contributor or viewer access."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "invitedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "companyId",
+        "email",
+        "role",
+        "invitedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserMembership": {
+      "title": "UserMembership",
+      "description": "Lightweight membership index under a user's lowercase email for discovering invited company workspaces without collection-group indexes.",
+      "type": "object",
+      "properties": {
+        "companyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "contributor", "viewer"]
+        },
+        "subsidiaryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "companyId",
+        "companyName",
+        "email",
+        "role",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -314,11 +406,19 @@
     },
     "/companies/{companyId}/esg/{docId}": {
       "schema": { "$ref": "#/entities/EsgSocialProfile" },
-      "description": "Packaging-linked social impact record for ESG snapshot reporting."
+      "description": "Environmental, social, and governance (ESG) record for ESG snapshot and framework reporting."
     },
     "/companies/{companyId}/subsidiaries/{subId}": {
       "schema": { "$ref": "#/entities/Subsidiary" },
       "description": "Town branches, depots, or subsidiaries rolling up into a company workspace."
+    },
+    "/companies/{companyId}/members/{email}": {
+      "schema": { "$ref": "#/entities/CompanyMember" },
+      "description": "Authorized team members, roles, and optional branch restrictions for a company workspace."
+    },
+    "/users/{email}/memberships/{companyId}": {
+      "schema": { "$ref": "#/entities/UserMembership" },
+      "description": "Personal membership pointer index for discovering invited company workspaces on sign-in."
     }
   }
 }

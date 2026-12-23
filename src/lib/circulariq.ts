@@ -89,6 +89,7 @@ export interface PlasticEntry {
   recycledPct: number; // 0 - 100
   notes?: string;
   subsidiaryId?: string;
+  submittedBy?: string;
 }
 
 export interface ComplianceItem {
@@ -756,15 +757,16 @@ export function exportAuditCsv(
   entries: PlasticEntry[],
   subsidiaries: Subsidiary[] = [],
 ): string {
-  const header = 'id,month,subsidiary,town,material,category,weightKg,recycledPct,virginKg,recycledKg,notes';
+  const header = 'id,month,subsidiary,town,material,category,weightKg,recycledPct,virginKg,recycledKg,submittedBy,notes';
   const rows = entries.map((e) => {
     const sub = getSubsidiaryById(e.subsidiaryId, subsidiaries);
     const subName = (sub?.name ?? 'Unassigned / HQ').replace(/"/g, '""');
     const subTown = (sub?.town ?? '').replace(/"/g, '""');
     const recycledKg = Math.round(e.weightKg * (e.recycledPct / 100));
     const virginKg = e.weightKg - recycledKg;
+    const safeSubmittedBy = (e.submittedBy ?? '').replace(/"/g, '""');
     const safeNotes = (e.notes ?? '').replace(/"/g, '""');
-    return `${e.id},${e.month},"${subName}","${subTown}",${e.material},"${e.category}",${e.weightKg},${e.recycledPct},${virginKg},${recycledKg},"${safeNotes}"`;
+    return `${e.id},${e.month},"${subName}","${subTown}",${e.material},"${e.category}",${e.weightKg},${e.recycledPct},${virginKg},${recycledKg},"${safeSubmittedBy}","${safeNotes}"`;
   });
   return [header, ...rows].join('\n');
 }
