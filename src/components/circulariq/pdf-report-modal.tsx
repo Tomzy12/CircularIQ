@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Check, FileDown, FileText, X } from 'lucide-react';
+import { Braces, Check, FileDown, FileSpreadsheet, FileText, X } from 'lucide-react';
 
 import type { CompanyProfile } from '@/src/lib/company';
 import type { EsgSocialProfile } from '@/src/lib/esg';
@@ -8,6 +8,10 @@ import {
   generateCircularIqPdfReport,
   type PdfReportOptions,
 } from '@/src/lib/pdf-report';
+import {
+  exportExcelReportWorkbook,
+  exportJsonReport,
+} from '@/src/lib/report-exports';
 import {
   calculateMetrics,
   generateRecommendations,
@@ -142,6 +146,46 @@ export function PdfReportModal({
     }
   }
 
+  function handleExportExcel() {
+    setError(null);
+    try {
+      const filename = exportExcelReportWorkbook({
+        company,
+        entries: scopedEntries,
+        subsidiaries,
+        scopeSubsidiary,
+        metrics: scopedMetrics,
+        compliance,
+        recommendations: scopedRecommendations,
+        esgSocial,
+        preparedBy: options.preparedBy,
+      });
+      setDownloadedFile(filename);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not export the Excel workbook.');
+    }
+  }
+
+  function handleExportJson() {
+    setError(null);
+    try {
+      const filename = exportJsonReport({
+        company,
+        entries: scopedEntries,
+        subsidiaries,
+        scopeSubsidiary,
+        metrics: scopedMetrics,
+        compliance,
+        recommendations: scopedRecommendations,
+        esgSocial,
+        preparedBy: options.preparedBy,
+      });
+      setDownloadedFile(filename);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not export the JSON report.');
+    }
+  }
+
   const sections: Array<{
     key:
       | 'includeExecutiveSummary'
@@ -215,14 +259,14 @@ export function PdfReportModal({
             <FileText className="size-5 text-primary" aria-hidden="true" />
             <div>
               <h2 id="pdf-modal-title" className="font-display text-lg font-bold text-foreground">
-                Download PDF report
+                Download report
               </h2>
               <p className="text-xs text-muted-foreground">
                 {scopeSubsidiary
-                  ? `${scopeSubsidiary.name} (${scopeSubsidiary.town}) · ${scopedEntries.length} records`
+                  ? `${scopeSubsidiary.name} (${scopeSubsidiary.town}) · ${scopedEntries.length} records · PDF, Excel, or JSON`
                   : subsidiaries.length > 0
-                    ? `Consolidated Group (${subsidiaries.length} branches) · ${scopedEntries.length} records`
-                    : `Branded report for ${company.name} (${company.country})`}
+                    ? `Consolidated Group (${subsidiaries.length} branches) · ${scopedEntries.length} records · PDF, Excel, or JSON`
+                    : `${company.name} (${company.country}) · PDF, Excel, or JSON`}
               </p>
             </div>
           </div>
@@ -378,23 +422,41 @@ export function PdfReportModal({
         </form>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2.5 border-t border-border bg-background/60 px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border bg-background/60 px-6 py-4">
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer inline-flex h-10 items-center rounded-lg border border-border bg-card px-4 text-sm font-medium text-foreground hover:bg-muted"
+            className="cursor-pointer inline-flex h-10 items-center rounded-lg border border-border bg-card px-4 text-sm font-medium text-foreground whitespace-nowrap shrink-0 hover:bg-muted"
           >
             Close
           </button>
-          <button
-            type="submit"
-            form="pdf-report-form"
-            disabled={generating}
-            className="cursor-pointer inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-60"
-          >
-            <FileDown className="size-4" aria-hidden="true" />
-            {generating ? 'Generating PDF...' : 'Download PDF'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportJson}
+              className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-semibold text-foreground whitespace-nowrap shrink-0 transition-colors hover:bg-muted"
+            >
+              <Braces className="size-3.5 text-primary" aria-hidden="true" />
+              JSON
+            </button>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-semibold text-foreground whitespace-nowrap shrink-0 transition-colors hover:bg-muted"
+            >
+              <FileSpreadsheet className="size-3.5 text-primary" aria-hidden="true" />
+              Excel (.xlsx)
+            </button>
+            <button
+              type="submit"
+              form="pdf-report-form"
+              disabled={generating}
+              className="cursor-pointer inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground whitespace-nowrap shrink-0 transition-colors hover:bg-primary-hover disabled:opacity-60"
+            >
+              <FileDown className="size-4" aria-hidden="true" />
+              {generating ? 'Generating...' : 'Download PDF'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -592,6 +592,16 @@ export async function deleteComplianceFromFirestore(
   }
 }
 
+function optNum(val: unknown): number | undefined {
+  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+}
+
+function clampOptNum(val: number | undefined, max: number, round = true): number | undefined {
+  if (val === undefined || !Number.isFinite(val)) return undefined;
+  const clamped = Math.min(max, Math.max(0, Number(val)));
+  return round ? Math.round(clamped) : Number(clamped.toFixed(2));
+}
+
 export async function loadEsgSocialFromFirestore(
   companyId: string,
 ): Promise<EsgSocialProfile | null> {
@@ -608,6 +618,22 @@ export async function loadEsgSocialFromFirestore(
       safeWorkVerified: Boolean(data.safeWorkVerified),
       communityDrives: Number(data.communityDrives ?? 0),
       socialNotes: typeof data.socialNotes === 'string' ? data.socialNotes : undefined,
+      gridEnergyKwh: optNum(data.gridEnergyKwh),
+      renewableEnergyKwh: optNum(data.renewableEnergyKwh),
+      scope1EmissionsTonnes: optNum(data.scope1EmissionsTonnes),
+      scope2EmissionsTonnes: optNum(data.scope2EmissionsTonnes),
+      waterUsageM3: optNum(data.waterUsageM3),
+      generalWasteRecycledPct: optNum(data.generalWasteRecycledPct),
+      womenInWorkforcePct: optNum(data.womenInWorkforcePct),
+      employeeTurnoverPct: optNum(data.employeeTurnoverPct),
+      safetyIncidents: optNum(data.safetyIncidents),
+      communityInvestment: optNum(data.communityInvestment),
+      boardDiversityPct: optNum(data.boardDiversityPct),
+      antiCorruptionPolicy:
+        typeof data.antiCorruptionPolicy === 'boolean' ? data.antiCorruptionPolicy : undefined,
+      esgTrainingPct: optNum(data.esgTrainingPct),
+      executiveEsgIncentives:
+        typeof data.executiveEsgIncentives === 'boolean' ? data.executiveEsgIncentives : undefined,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -630,7 +656,44 @@ export async function saveEsgSocialToFirestore(
     safeWorkVerified: Boolean(profile.safeWorkVerified),
     communityDrives: Math.min(10000, Math.max(0, Math.round(Number(profile.communityDrives) || 0))),
     socialNotes: profile.socialNotes?.trim().slice(0, 300) || undefined,
+    gridEnergyKwh: clampOptNum(profile.gridEnergyKwh, 1000000000),
+    renewableEnergyKwh: clampOptNum(profile.renewableEnergyKwh, 1000000000),
+    scope1EmissionsTonnes: clampOptNum(profile.scope1EmissionsTonnes, 10000000, false),
+    scope2EmissionsTonnes: clampOptNum(profile.scope2EmissionsTonnes, 10000000, false),
+    waterUsageM3: clampOptNum(profile.waterUsageM3, 1000000000),
+    generalWasteRecycledPct: clampOptNum(profile.generalWasteRecycledPct, 100),
+    womenInWorkforcePct: clampOptNum(profile.womenInWorkforcePct, 100),
+    employeeTurnoverPct: clampOptNum(profile.employeeTurnoverPct, 100),
+    safetyIncidents: clampOptNum(profile.safetyIncidents, 100000),
+    communityInvestment: clampOptNum(profile.communityInvestment, 10000000000),
+    boardDiversityPct: clampOptNum(profile.boardDiversityPct, 100),
+    antiCorruptionPolicy:
+      typeof profile.antiCorruptionPolicy === 'boolean'
+        ? profile.antiCorruptionPolicy
+        : undefined,
+    esgTrainingPct: clampOptNum(profile.esgTrainingPct, 100),
+    executiveEsgIncentives:
+      typeof profile.executiveEsgIncentives === 'boolean'
+        ? profile.executiveEsgIncentives
+        : undefined,
   };
+
+  const optionalNumericKeys = [
+    'gridEnergyKwh',
+    'renewableEnergyKwh',
+    'scope1EmissionsTonnes',
+    'scope2EmissionsTonnes',
+    'waterUsageM3',
+    'generalWasteRecycledPct',
+    'womenInWorkforcePct',
+    'employeeTurnoverPct',
+    'safetyIncidents',
+    'communityInvestment',
+    'boardDiversityPct',
+    'esgTrainingPct',
+  ] as const;
+
+  const optionalBoolKeys = ['antiCorruptionPolicy', 'executiveEsgIncentives'] as const;
 
   try {
     const existingSnap = await getDoc(docRef);
@@ -644,6 +707,12 @@ export async function saveEsgSocialToFirestore(
         socialNotes: clean.socialNotes ? clean.socialNotes : deleteField(),
         updatedAt: serverTimestamp(),
       };
+      for (const key of optionalNumericKeys) {
+        updatePayload[key] = clean[key] !== undefined ? clean[key] : deleteField();
+      }
+      for (const key of optionalBoolKeys) {
+        updatePayload[key] = clean[key] !== undefined ? clean[key] : deleteField();
+      }
       await updateDoc(docRef, updatePayload);
     } else {
       const createPayload: Record<string, unknown> = {
@@ -658,6 +727,12 @@ export async function saveEsgSocialToFirestore(
         updatedAt: serverTimestamp(),
       };
       if (clean.socialNotes) createPayload.socialNotes = clean.socialNotes;
+      for (const key of optionalNumericKeys) {
+        if (clean[key] !== undefined) createPayload[key] = clean[key];
+      }
+      for (const key of optionalBoolKeys) {
+        if (clean[key] !== undefined) createPayload[key] = clean[key];
+      }
       await setDoc(docRef, createPayload);
     }
     return clean;

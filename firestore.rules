@@ -148,6 +148,18 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidOptNumber(data, field, minVal, maxVal) {
+      return !(field in data) || (
+        (data[field] is int || data[field] is float)
+        && data[field] >= minVal
+        && data[field] <= maxVal
+      );
+    }
+
+    function isValidOptBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
     function isValidEsgProfile(data, companyId) {
       return data.ownerId is string
         && isValidId(data.ownerId)
@@ -164,6 +176,20 @@ service cloud.firestore {
         && (data.communityDrives is int || data.communityDrives is float)
         && data.communityDrives >= 0 && data.communityDrives <= 10000
         && (!('socialNotes' in data) || (data.socialNotes is string && data.socialNotes.size() <= 300))
+        && isValidOptNumber(data, 'gridEnergyKwh', 0, 1000000000)
+        && isValidOptNumber(data, 'renewableEnergyKwh', 0, 1000000000)
+        && isValidOptNumber(data, 'scope1EmissionsTonnes', 0, 10000000)
+        && isValidOptNumber(data, 'scope2EmissionsTonnes', 0, 10000000)
+        && isValidOptNumber(data, 'waterUsageM3', 0, 1000000000)
+        && isValidOptNumber(data, 'generalWasteRecycledPct', 0, 100)
+        && isValidOptNumber(data, 'womenInWorkforcePct', 0, 100)
+        && isValidOptNumber(data, 'employeeTurnoverPct', 0, 100)
+        && isValidOptNumber(data, 'safetyIncidents', 0, 100000)
+        && isValidOptNumber(data, 'communityInvestment', 0, 10000000000)
+        && isValidOptNumber(data, 'boardDiversityPct', 0, 100)
+        && isValidOptBool(data, 'antiCorruptionPolicy')
+        && isValidOptNumber(data, 'esgTrainingPct', 0, 100)
+        && isValidOptBool(data, 'executiveEsgIncentives')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -347,7 +373,12 @@ service cloud.firestore {
           ])
           && incoming().keys().hasOnly([
             'ownerId', 'companyId', 'collectorPartners', 'workersSupported',
-            'recoveredTonnes', 'safeWorkVerified', 'communityDrives', 'socialNotes', 'createdAt', 'updatedAt'
+            'recoveredTonnes', 'safeWorkVerified', 'communityDrives', 'socialNotes',
+            'gridEnergyKwh', 'renewableEnergyKwh', 'scope1EmissionsTonnes', 'scope2EmissionsTonnes',
+            'waterUsageM3', 'generalWasteRecycledPct',
+            'womenInWorkforcePct', 'employeeTurnoverPct', 'safetyIncidents', 'communityInvestment',
+            'boardDiversityPct', 'antiCorruptionPolicy', 'esgTrainingPct', 'executiveEsgIncentives',
+            'createdAt', 'updatedAt'
           ])
           && isValidEsgProfile(incoming(), companyId)
           && incoming().createdAt == request.time
@@ -366,7 +397,12 @@ service cloud.firestore {
           && isCompanyOwner(companyId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'collectorPartners', 'workersSupported', 'recoveredTonnes',
-            'safeWorkVerified', 'communityDrives', 'socialNotes', 'updatedAt'
+            'safeWorkVerified', 'communityDrives', 'socialNotes',
+            'gridEnergyKwh', 'renewableEnergyKwh', 'scope1EmissionsTonnes', 'scope2EmissionsTonnes',
+            'waterUsageM3', 'generalWasteRecycledPct',
+            'womenInWorkforcePct', 'employeeTurnoverPct', 'safetyIncidents', 'communityInvestment',
+            'boardDiversityPct', 'antiCorruptionPolicy', 'esgTrainingPct', 'executiveEsgIncentives',
+            'updatedAt'
           ]);
 
         allow delete: if isVerifiedUser()

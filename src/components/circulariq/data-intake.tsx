@@ -17,12 +17,17 @@ import {
   POLYMERS,
   getSubsidiaryById,
   getSubsidiaryLabel,
-  parsePlasticCsv,
   type PackagingCategory,
   type PlasticEntry,
   type PolymerType,
   type Subsidiary,
 } from '@/src/lib/circulariq';
+import {
+  downloadExcelTemplate,
+  loadSpreadsheetWorkbook,
+  parseWorkbookSheets,
+  type LoadedWorkbook,
+} from '@/src/lib/spreadsheet';
 
 interface DataIntakeProps {
   entries: PlasticEntry[];
@@ -67,13 +72,17 @@ export function DataIntake({
     null,
   );
 
-  // CSV importer state
+  // Spreadsheet importer state (CSV, XLSX, XLS)
   const [csvDefaultSubId, setCsvDefaultSubId] = useState<string>(initialBranchId);
+  const [workbook, setWorkbook] = useState<LoadedWorkbook | null>(null);
+  const [selectedSheet, setSelectedSheet] = useState<string>('__ALL__');
+  const [matchSheetToBranch, setMatchSheetToBranch] = useState(true);
   const [csvFileName, setCsvFileName] = useState<string | null>(null);
   const [csvPreview, setCsvPreview] = useState<Array<Omit<PlasticEntry, 'id'>>>([]);
   const [csvErrors, setCsvErrors] = useState<string[]>([]);
   const [csvWarnings, setCsvWarnings] = useState<string[]>([]);
   const [csvStatus, setCsvStatus] = useState<string | null>(null);
+  const [parsingFile, setParsingFile] = useState(false);
 
   // Ledger filtering, sorting & inline editing state
   const [searchQuery, setSearchQuery] = useState('');
@@ -144,20 +153,47 @@ export function DataIntake({
     URL.revokeObjectURL(url);
   }
 
-  async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setCsvFileName(file.name);
-    const text = await file.text();
-    const result = parsePlasticCsv(text, {
+  function handleDownloadExcelTemplate() {
+    downloadExcelTemplate(subsidiaries);
+  }
+
+  function runWorkbookParse(
+    wb: LoadedWorkbook,
+    sheetName: string,
+    defaultSubId: string,
+    useSheetBranch: boolean,
+  ) {
+    const result = parseWorkbookSheets(wb, sheetName, {
       subsidiaries,
-      defaultSubsidiaryId: effectiveCsvSubId || undefined,
+      defaultSubsidiaryId: defaultSubId || undefined,
+      matchSheetNamesToBranch: useSheetBranch,
     });
     setCsvPreview(result.validEntries);
     setCsvErrors(result.errors);
     setCsvWarnings(result.warnings);
+  }
+
+  async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCsvFileName(file.name);
     setCsvStatus(null);
-    e.target.value = '';
+    setParsingFile(true);
+    try {
+      const loaded = await loadSpreadsheetWorkbook(file);
+      const initialSheet = loaded.sheets.length > 1 ? '__ALL__' : loaded.sheets[0].name;
+      setWorkbook(loaded);
+      setSelectedSheet(initialSheet);
+      runWorkbookParse(loaded, initialSheet, effectiveCsvSubId, matchSheetToBranch);
+    } catch (err) {
+      setWorkbook(null);
+      setCsvPreview([]);
+      setCsvWarnings([]);
+      setCsvErrors([err instanceof Error ? err.message : 'Could not read that file.']);
+    } finally {
+      setParsingFile(false);
+      e.target.value = '';
+    }
   }
 
   function handleCommitCsv() {
@@ -167,6 +203,15 @@ export function DataIntake({
     setCsvPreview([]);
     setCsvErrors([]);
     setCsvWarnings([]);
+    setWorkbook(null);
+    setCsvFileName(null);
+  }
+
+  function handleCancelImport() {
+    setCsvPreview([]);
+    setCsvErrors([]);
+    setCsvWarnings([]);
+    setWorkbook(null);
     setCsvFileName(null);
   }
 
@@ -378,29 +423,39 @@ export function DataIntake({
           </form>
         </section>
 
-        {/* CSV Uploader */}
+        {/* Spreadsheet Uploader (CSV & Excel) */}
         <section className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6">
           <div>
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
                   <FileSpreadsheet className="size-5 text-primary" aria-hidden="true" />
                   <h2 className="font-display text-xl font-bold text-foreground">
-                    Upload spreadsheet (CSV)
+                    Upload spreadsheet (CSV or Excel)
                   </h2>
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Import existing procurement or production logs in bulk.
+                  Import existing .csv, .xlsx, or .xls procurement and production logs.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleDownloadTemplate}
-                className="cursor-pointer inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted"
-              >
-                <Download className="size-3.5" aria-hidden="true" />
-                Download template
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadTemplate}
+                  className="cursor-pointer inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted"
+                >
+                  <Download className="size-3.5" aria-hidden="true" />
+                  CSV template
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadExcelTemplate}
+                  className="cursor-pointer inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground whitespace-nowrap transition-colors hover:bg-muted"
+                >
+                  <Download className="size-3.5" aria-hidden="true" />
+                  Excel template
+                </button>
+              </div>
             </div>
 
             {subsidiaries.length > 0 && (
@@ -408,7 +463,13 @@ export function DataIntake({
                 Default branch (for rows without a subsidiary / town column)
                 <select
                   value={effectiveCsvSubId}
-                  onChange={(e) => setCsvDefaultSubId(e.target.value)}
+                  onChange={(e) => {
+                    const nextSubId = e.target.value;
+                    setCsvDefaultSubId(nextSubId);
+                    if (workbook) {
+                      runWorkbookParse(workbook, selectedSheet, nextSubId, matchSheetToBranch);
+                    }
+                  }}
                   className="mt-1.5 h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground"
                 >
                   {subsidiaries.map((sub) => (
@@ -423,18 +484,66 @@ export function DataIntake({
             <label className="mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-background/60 px-6 py-8 text-center transition-colors hover:border-primary/50 hover:bg-secondary/40">
               <Upload className="size-7 text-primary" aria-hidden="true" />
               <span className="mt-2.5 text-sm font-semibold text-foreground">
-                {csvFileName ? `Selected: ${csvFileName}` : 'Choose a .csv file to validate'}
+                {parsingFile
+                  ? 'Reading spreadsheet...'
+                  : csvFileName
+                    ? `Selected: ${csvFileName}`
+                    : 'Choose a .csv, .xlsx, or .xls file'}
               </span>
               <span className="mt-1 text-xs text-muted-foreground">
-                Headers: month, subsidiary (optional), material, category, weightKg, recycledPct, notes
+                Headers: month (YYYY-MM or Excel date), subsidiary (optional), material, category,
+                weightKg, recycledPct, notes
               </span>
               <input
                 type="file"
-                accept=".csv,text/csv"
+                accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
                 onChange={handleFileChange}
                 className="sr-only"
               />
             </label>
+
+            {workbook && workbook.sheets.length > 1 && (
+              <div className="mt-4 rounded-xl border border-border bg-background/60 p-3.5 space-y-2.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  Workbook sheet to import ({workbook.sheets.length} tabs detected)
+                  <select
+                    value={selectedSheet}
+                    onChange={(e) => {
+                      const nextSheet = e.target.value;
+                      setSelectedSheet(nextSheet);
+                      runWorkbookParse(workbook, nextSheet, effectiveCsvSubId, matchSheetToBranch);
+                    }}
+                    className="mt-1 h-9 w-full rounded-lg border border-border bg-card px-3 text-sm text-foreground"
+                  >
+                    <option value="__ALL__">
+                      All sheets combined ({workbook.sheets.reduce((s, sh) => s + sh.rowCount, 0)}{' '}
+                      rows)
+                    </option>
+                    {workbook.sheets.map((sh) => (
+                      <option key={sh.name} value={sh.name}>
+                        {sh.name} ({sh.rowCount} row{sh.rowCount === 1 ? '' : 's'})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {subsidiaries.length > 0 && (
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={matchSheetToBranch}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setMatchSheetToBranch(checked);
+                        runWorkbookParse(workbook, selectedSheet, effectiveCsvSubId, checked);
+                      }}
+                      className="size-4 accent-primary"
+                    />
+                    Match sheet tab names (e.g. Mombasa, Kisumu) to branches automatically
+                  </label>
+                )}
+              </div>
+            )}
 
             {csvErrors.length > 0 && (
               <div
@@ -474,12 +583,7 @@ export function DataIntake({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setCsvPreview([]);
-                        setCsvErrors([]);
-                        setCsvWarnings([]);
-                        setCsvFileName(null);
-                      }}
+                      onClick={handleCancelImport}
                       className="cursor-pointer inline-flex h-9 items-center rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted"
                     >
                       Cancel
@@ -519,8 +623,9 @@ export function DataIntake({
           </div>
 
           <p className="mt-6 text-xs leading-relaxed text-muted-foreground">
-            Export your procurement or ERP sheet as CSV and match column names to the template for
-            immediate bulk imports. Duplicate or invalid months are flagged before saving.
+            Upload your procurement or ERP sheet as CSV (.csv) or Excel (.xlsx / .xls). Multi-tab
+            workbooks can be imported all at once—name each tab after a town or branch to tag rows
+            automatically. Files stay under 10 MB and invalid rows are flagged before saving.
           </p>
         </section>
       </div>

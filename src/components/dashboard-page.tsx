@@ -378,10 +378,10 @@ export function DashboardPage({
           <button
             type="button"
             onClick={() => openPdfReport(activeSubsidiary ? activeSubsidiary.id : 'ALL')}
-            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground whitespace-nowrap transition-colors hover:bg-primary-hover"
+            className="cursor-pointer inline-flex h-10 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground whitespace-nowrap shrink-0 transition-colors hover:bg-primary-hover"
           >
             <FileDown className="size-3.5" aria-hidden="true" />
-            PDF report
+            Export report
           </button>
         </div>
       </div>
@@ -763,9 +763,9 @@ export function DashboardPage({
                                   <button
                                     type="button"
                                     onClick={() => openPdfReport(row.subsidiary.id)}
-                                    className="cursor-pointer text-foreground hover:text-primary hover:underline underline-offset-4"
+                                    className="cursor-pointer text-foreground hover:text-primary hover:underline underline-offset-4 whitespace-nowrap"
                                   >
-                                    PDF
+                                    Report
                                   </button>
                                 </div>
                               )}
@@ -796,9 +796,9 @@ export function DashboardPage({
                             <button
                               type="button"
                               onClick={() => openPdfReport('ALL')}
-                              className="cursor-pointer text-xs font-semibold text-primary hover:underline underline-offset-4"
+                              className="cursor-pointer text-xs font-semibold text-primary hover:underline underline-offset-4 whitespace-nowrap"
                             >
-                              Group PDF
+                              Group report
                             </button>
                           </td>
                         </tr>

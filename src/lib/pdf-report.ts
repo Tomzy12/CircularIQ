@@ -4,6 +4,7 @@ import autoTable from 'jspdf-autotable';
 import { ACCENT_PALETTES, type CompanyProfile } from './company';
 import { assessCompliance, type ComplianceAssessment } from './compliance-check';
 import { calculateEsgSummary, EMPTY_ESG_SOCIAL, type EsgSocialProfile } from './esg';
+import { mapEsgToFrameworks } from './esg-frameworks';
 import {
   calculateSubsidiaryBreakdown,
   type ComplianceItem,
@@ -392,35 +393,66 @@ export async function generateCircularIqPdfReport(params: {
 
   // 1b. Packaging ESG Snapshot (E / S / G)
   if (options.includeEsgSnapshot) {
+    const frameworkMapping = mapEsgToFrameworks({
+      company,
+      metrics,
+      compliance,
+      esgProfile: esgSocial,
+      esgSummary: esg,
+    });
+    const envExtras = [
+      esg.renewableEnergySharePct !== null ? `Renewable: ${esg.renewableEnergySharePct}%` : null,
+      esg.totalScope12Tonnes !== null ? `Scope 1+2: ${esg.totalScope12Tonnes} tCO2e` : null,
+      esgSocial.waterUsageM3 !== undefined ? `Water: ${esgSocial.waterUsageM3.toLocaleString()} m3` : null,
+    ].filter(Boolean);
+    const socialExtras = [
+      esgSocial.womenInWorkforcePct !== undefined ? `Women: ${esgSocial.womenInWorkforcePct}%` : null,
+      esgSocial.safetyIncidents !== undefined ? `Safety incidents: ${esgSocial.safetyIncidents}` : null,
+    ].filter(Boolean);
+    const govExtras = [
+      esgSocial.boardDiversityPct !== undefined ? `Board diversity: ${esgSocial.boardDiversityPct}%` : null,
+      esgSocial.antiCorruptionPolicy !== undefined
+        ? `Anti-corruption: ${esgSocial.antiCorruptionPolicy ? 'Yes' : 'No'}`
+        : null,
+      esgSocial.esgTrainingPct !== undefined ? `ESG training: ${esgSocial.esgTrainingPct}%` : null,
+    ].filter(Boolean);
+
     drawSectionHeading(
-      'Packaging ESG Snapshot (E / S / G)',
-      `Overall ESG readiness: ${esg.overallScorePct}% (${esg.band}) — Aligned with GRI 301 / 306, SDG 12 & EPR.`,
+      'ESG Snapshot & Framework Readiness (GRI / SASB / SDGs)',
+      `Overall ESG score: ${esg.overallScorePct}% (${esg.band}) — Framework readiness: ${frameworkMapping.overallReadinessPct}%.`,
     );
 
     autoTable(doc, {
       startY: y,
       margin: { left: margin, right: margin },
-      head: [['Pillar', 'Score', 'Key Highlights']],
+      head: [['Pillar / Standard', 'Score', 'Key Highlights']],
       body: [
         [
           'E — Environmental',
           `${esg.pillars.environmental.scorePct}%`,
-          `PCR: ${metrics.avgRecycledPct}% (target ${company.targetRecycledPct}%)  |  Recyclable mix: ${esg.recyclableSharePct}%  |  Avoided CO2e: ${esg.avoidedCo2eTonnes} t  |  Recovery ratio: ${esg.recoveryRatePct}%`,
+          [`PCR: ${metrics.avgRecycledPct}% (target ${company.targetRecycledPct}%)`, `Recyclable mix: ${esg.recyclableSharePct}%`, `Avoided CO2e: ${esg.avoidedCo2eTonnes} t`, `Recovery ratio: ${esg.recoveryRatePct}%`, ...envExtras].join('  |  '),
         ],
         [
           'S — Social',
           `${esg.pillars.social.scorePct}%`,
-          `Partners: ${esgSocial.collectorPartners}  |  Workers supported: ${esgSocial.workersSupported}  |  Fair-pay & PPE verified: ${esgSocial.safeWorkVerified ? 'Yes' : 'Not yet'}  |  Drives: ${esgSocial.communityDrives}`,
+          [`Partners: ${esgSocial.collectorPartners}`, `Workers: ${esgSocial.workersSupported}`, `Fair-pay & PPE: ${esgSocial.safeWorkVerified ? 'Yes' : 'Not yet'}`, `Drives: ${esgSocial.communityDrives}`, ...socialExtras].join('  |  '),
         ],
         [
           'G — Governance',
           `${esg.pillars.governance.scorePct}%`,
-          `EPR readiness: ${assessment.overallScorePct}%  |  Owners assigned: ${esg.ownerAssignedPct}%  |  Data coverage: ${assessment.monthsWithData}/12 mo  |  Overdue: ${assessment.overdueItems.length}`,
+          [`EPR readiness: ${assessment.overallScorePct}%`, `Owners: ${esg.ownerAssignedPct}%`, `Coverage: ${assessment.monthsWithData}/12 mo`, `Overdue: ${assessment.overdueItems.length}`, ...govExtras].join('  |  '),
+        ],
+        [
+          'Framework Mapper',
+          `${frameworkMapping.overallReadinessPct}%`,
+          frameworkMapping.frameworks
+            .map((fw) => `${fw.id}: ${fw.populatedCount}/${fw.disclosures.length} populated (${fw.readinessPct}%)`)
+            .join('  |  '),
         ],
       ],
       theme: 'grid',
       headStyles: { fillColor: primaryRgb, textColor: [255, 255, 255], fontSize: 8.5 },
-      bodyStyles: { fontSize: 8, textColor: inkRgb, cellPadding: 2.5 },
+      bodyStyles: { fontSize: 7.8, textColor: inkRgb, cellPadding: 2.5 },
       alternateRowStyles: { fillColor: [248, 249, 247] },
       columnStyles: {
         0: { cellWidth: 34, fontStyle: 'bold' },

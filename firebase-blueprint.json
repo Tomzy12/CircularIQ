@@ -217,7 +217,7 @@
     },
     "EsgSocialProfile": {
       "title": "EsgSocialProfile",
-      "description": "Packaging-linked social impact metrics (collector partnerships, livelihoods, safety verification) for a company workspace.",
+      "description": "Environmental, social, and governance (ESG) indicators for a company workspace.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -236,6 +236,20 @@
         "safeWorkVerified": { "type": "boolean" },
         "communityDrives": { "type": "number" },
         "socialNotes": { "type": "string", "maxLength": 300 },
+        "gridEnergyKwh": { "type": "number" },
+        "renewableEnergyKwh": { "type": "number" },
+        "scope1EmissionsTonnes": { "type": "number" },
+        "scope2EmissionsTonnes": { "type": "number" },
+        "waterUsageM3": { "type": "number" },
+        "generalWasteRecycledPct": { "type": "number" },
+        "womenInWorkforcePct": { "type": "number" },
+        "employeeTurnoverPct": { "type": "number" },
+        "safetyIncidents": { "type": "number" },
+        "communityInvestment": { "type": "number" },
+        "boardDiversityPct": { "type": "number" },
+        "antiCorruptionPolicy": { "type": "boolean" },
+        "esgTrainingPct": { "type": "number" },
+        "executiveEsgIncentives": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
