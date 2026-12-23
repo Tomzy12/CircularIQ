@@ -357,8 +357,8 @@ service cloud.firestore {
         allow get: if isSignedIn()
           && isValidId(companyId)
           && isValidId(docId)
-          && existing().ownerId == request.auth.uid
-          && isCompanyOwner(companyId);
+          && isCompanyOwner(companyId)
+          && (resource == null || existing().ownerId == request.auth.uid);
 
         allow list: if isSignedIn()
           && existing().ownerId == request.auth.uid

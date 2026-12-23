@@ -216,6 +216,7 @@ function CircularIQApp() {
       setAuthReady(true);
 
       if (nextUser) {
+        setAuthError(null);
         setLoadingData(true);
         try {
           let cloudCompanies = await loadUserCompanies(nextUser.uid);
